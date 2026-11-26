@@ -571,9 +571,10 @@ int docscan_disarm_plan(const unsigned char* data, size_t len, const docscan_dis
   // Legacy OLE (.doc/.xls) cannot be cured in place reliably -> quarantine.
   // RTF: \objupdate can be stripped, an embedded object (Equation, Package)
   // cannot be cut out reliably -> quarantine.
-  // A plain ZIP archive: the dangerous file is INSIDE it -> the whole archive goes to quarantine.
-  int quarantine = info->quarantine || (info->type == 2) || (info->type == 6) ||
-                   (info->type == 3 && info->embedded);
+  // A plain ZIP archive / a OneNote section: the dangerous file is INSIDE it -> the whole file goes to quarantine.
+  // RTF DDE field: the instruction can be split over groups and escapes -> quarantine too.
+  int quarantine = info->quarantine || (info->type == 2) || (info->type == 6) || (info->type == 7) ||
+                   (info->type == 3 && (info->embedded || info->dde_auto));
 
   // PDF: only quarantine is possible.
   if (info->type == 4 && !quarantine)

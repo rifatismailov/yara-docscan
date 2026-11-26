@@ -47,6 +47,7 @@ func (p *pool) resize(n int) {
 		p.quits = append(p.quits, q)
 		wk := &worker{id: id,
 			macroTmp: filepath.Join(c.MacroDir, fmt.Sprintf("extract-%d.tmp", id)),
+			objTmp:   filepath.Join(c.MacroDir, fmt.Sprintf("objects-%d.tmp", id)),
 			critTmp:  filepath.Join(filepath.Dir(c.CriticalOut), fmt.Sprintf("critical-%d.part", id))}
 		go func() {
 			for {

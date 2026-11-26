@@ -71,7 +71,7 @@
 {{if .Evidence}}<h3>Докази</h3><table class="kv">{{range .Evidence}}<tr><th>{{.Label}}</th><td class="path"><code>{{.Value}}</code></td></tr>{{end}}</table>{{end}}
 {{if .Rules}}<h3>Правила YARA</h3><table><tr><th>правило</th><th>де спрацювало</th><th>опис</th></tr>
 {{range .Rules}}<tr><td><a class="tag" href="/detections?rule={{q .Rule}}&verdict=all">{{.Rule}}</a></td><td>{{.Where}}</td><td class="hint">{{.Desc}}</td></tr>{{end}}</table>{{end}}
-{{if .MacroSHA}}<p><a class="button small amber" href="/macro?sha={{.MacroSHA}}">{ } Код макросів документа ({{mb .MacroSize}})</a></p>{{end}}
+{{if .ObjSHA}}<p><a class="button small amber" href="/object?sha={{.ObjSHA}}">{ } Об'єкти документа (код, посилання, вбудоване)</a></p>{{end}}
 {{if .Critical}}<p class="warn">Критична інформація: документ поставлено в чергу (правила: {{.Critical}}).</p>{{end}}
 {{end}}
 <h2>Запис повністю (як у Wazuh)</h2>

@@ -68,6 +68,7 @@ type result struct {
 type worker struct {
 	id       int
 	macroTmp string
+	objTmp   string // --docscan-objects: the objects report of this worker's current file
 	critTmp  string
 }
 

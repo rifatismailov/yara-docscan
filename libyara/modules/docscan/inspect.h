@@ -25,6 +25,9 @@
 #define DOCSCAN_MAX_ARCHIVE      1024                  // archive entries listed as facts
 #define DOCSCAN_MAX_ARCHIVE_DOCS 32                    // documents inside an archive that are inspected
 #define DOCSCAN_ARCHIVE_BUDGET   (128u * 1024 * 1024)  // bytes extracted from one archive for inspection
+#define DOCSCAN_ARCHIVE_LEVELS   3                     // archives inside archives that are opened
+#define DOCSCAN_ARCHIVE_WORK     (512u * 1024 * 1024)  // RAR / 7z: bytes decompressed in all (incl. the ones
+                                                       // skipped inside a solid block) - against bombs
 
 typedef struct
 {
@@ -100,11 +103,15 @@ typedef struct
   char altchunks[DOCSCAN_MAX_ALTCHUNK][256];  // altChunk (aFChunk) relationship targets
   int n_altchunks;
   int xlm_macrosheets;      // Excel 4.0 (XLM) macro sheets
+  char* xlm_text;           // .xls macro sheets decoded: "name: Auto_Open", "sheet: X (hidden)", "R1C1: =EXEC(..)"
+  size_t xlm_len;           //   (malloc'd; the module sets the field "xlm_formulas" and frees it)
   int encrypted;            // password-encrypted Office document: the content (macros, links,
                             // objects) cannot be inspected (OOXML EncryptedPackage, .doc fEncrypted,
                             // .xls FILEPASS, .ppt EncryptedSummary)                   (fact)
+  int decrypted;            // encrypted, but opened with Excel's default password "VelvetSweatshop" (an .xls
+                            // RC4 workbook, an OOXML Agile package): the content is inspected as usual  (fact)
 
-  // --- generic ZIP archive (not Office / OpenDocument), first level only ---
+  // --- archive: plain ZIP (not Office / OpenDocument), RAR, 7z, ISO image; archives inside are opened too ---
   int is_archive;           // the file is a plain ZIP archive                         (fact)
   int archive_depth;        // 0 — the file itself; 1 — inspecting a document inside an archive
   docscan_archive_entry_t archive_entries[DOCSCAN_MAX_ARCHIVE];
@@ -112,6 +119,7 @@ typedef struct
   int archive_truncated;    // more entries than DOCSCAN_MAX_ARCHIVE
   int archive_encrypted;    // number of password-protected entries
   int zip_unreadable;       // a ZIP ("PK") that could not be opened: content not inspected  (fact)
+  uint64_t archive_work;    // RAR / 7z: decompression work so far (internal, see DOCSCAN_ARCHIVE_WORK)
   char archive_docs[DOCSCAN_MAX_ARCHIVE_DOCS][256];  // documents inside that were inspected
   int n_archive_docs;
 
@@ -162,6 +170,20 @@ typedef struct
   char vba_evidence[512];   // suspicious VBA constructs found
   char lnk_target[512];     // LNK target path
   char lnk_args[512];       // LNK command-line arguments
+  char pdf_launch_target[512];  // PDF /Launch: program (/F or /Win /F) and its parameters (/P)
+
+  // PDF JavaScript and embedded files are decoded (streams inflated, object streams opened) and handed
+  // over as parts "pdf:js[N]" / "pdf:embedded[N]!name": the policy reads the decoded JS, the vendor rules
+  // scan both, the objects report (cli --docscan-objects) shows them.
+  int pdf_js_scripts;       // JavaScript pieces decoded                                  (fact)
+  int pdf_embedded_files;   // embedded files decoded                                     (fact)
+  char pdf_uris[2048];      // /URI links, one per line (objects report only)
+  int pdf_encrypted;        // 1 - encrypted, opened with the empty user password; 2 - needs a password (fact)
+
+  // --- OneNote: files embedded in a section (FileDataStoreObject) -> parts "one:file[N]!<kind>" ---
+  int onenote_files;        // embedded files                                             (fact)
+  int onenote_executable;   // of them: program (MZ), shortcut, HTML/HTA or script text      (fact)
+  char onenote_names[512];  // file names found in the section (UTF-16 strings), "a.hta; b.png"
 
   // Full decompressed VBA source (malloc'd; the module sets the field and frees
   // it). Exposed so the orchestrator can rescan it with vendor YARA rules.
@@ -175,6 +197,20 @@ void docscan_inspect_pdf(const uint8_t* data, size_t size, docscan_result_t* r);
 void docscan_inspect_ooxml(const uint8_t* data, size_t size, docscan_result_t* r);
 void docscan_inspect_ole(const uint8_t* data, size_t size, docscan_result_t* r);
 void docscan_inspect_lnk(const uint8_t* data, size_t size, docscan_result_t* r);
+void docscan_inspect_onenote(const uint8_t* data, size_t size, docscan_result_t* r);
+void docscan_inspect_iso(const uint8_t* data, size_t size, docscan_result_t* r);  // in inspect_ooxml.c
+void docscan_inspect_rar7z(const uint8_t* data, size_t size, docscan_result_t* r);  // RAR 4 / 5, 7z
+
+// Archives (inspect_ooxml.c): every entry is listed (archive_entries), documents are inspected, other files
+// go to the second scan as parts "archive:<path>", archives inside are opened down to DOCSCAN_ARCHIVE_LEVELS.
+int docscan_archive_doc_name(const char* name);  // the name has a document extension
+void docscan_archive_list(docscan_result_t* r, const char* name, uint64_t size, int enc);
+void docscan_archive_document(docscan_result_t* r, const char* name, const uint8_t* d, size_t n);
+void docscan_archive_other(docscan_result_t* r, const char* path, const uint8_t* d, size_t n, int level,
+                           size_t* budget);
+// inspect_rar7z.c: a RAR / 7z (top level or inside another archive; names get the prefix "outer.zip/")
+void docscan_rar7z_open(docscan_result_t* r, const char* prefix, const uint8_t* d, size_t n, int level,
+                        size_t* budget);
 
 // oleobj.c: facts from a CFB (an embedded oleObject*.bin or a whole legacy
 // Office file): OLE Package payloads, Equation Editor objects, ActiveX
@@ -187,6 +223,9 @@ void docscan_scan_ole_objects(
 
 // Copy a piece of the document into r->parts (capped; empty data ignored).
 void docscan_add_part(docscan_result_t* r, const char* name, const uint8_t* d, size_t n);
+
+// Add a DDE field instruction to r->dde[] (trimmed, deduplicated; the first one is also r->dde_command).
+void docscan_add_dde(docscan_result_t* r, const char* s);
 
 // Record an ActiveX control id (CLSID "{...}" or "ocx"), deduplicated.
 void docscan_add_activex(docscan_result_t* r, const char* id);

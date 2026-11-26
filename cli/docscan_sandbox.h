@@ -32,6 +32,7 @@ typedef struct
   const wchar_t* target;       // the file to scan, as given on the command line
   const char* target_utf8;     // the same in UTF-8 (printed in "docscan-disarm: <path> -> ...")
   const char* extract_utf8;    // --docscan-extract
+  const char* objects_utf8;    // --docscan-objects
   const char* critical_utf8;   // --critical-out
   const char* backup_utf8;     // --docscan-backup-dir
   long timeout;                // yara --timeout (seconds); the worker is killed a bit later
@@ -62,6 +63,7 @@ int docscan_worker_confine_check(void);          // --docscan-confine-check in t
 #define DOCSCAN_REC_EXTRACT  'X'  // payload: decompressed VBA
 #define DOCSCAN_REC_CRITICAL 'C'  // payload: message line "\0" queue JSON line
 #define DOCSCAN_REC_DISARM   'D'  // payload: kind (1 byte) action "\0" cured bytes
+#define DOCSCAN_REC_OBJECTS  'O'  // payload: the objects report (--docscan-objects)
 int docscan_worker_send(char tag, const void* a, size_t alen, const void* b, size_t blen);
 
 #else

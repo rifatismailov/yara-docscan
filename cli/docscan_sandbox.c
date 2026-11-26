@@ -833,6 +833,15 @@ static void apply_records(const docscan_broker_cfg* cfg, const char* buf, size_t
         fclose(fh);
       }
     }
+    else if (tag == DOCSCAN_REC_OBJECTS && cfg->objects_utf8[0])
+    {
+      FILE* fh = wfopen_utf8(cfg->objects_utf8, L"wb");
+      if (fh != NULL)
+      {
+        fwrite(p, 1, n, fh);
+        fclose(fh);
+      }
+    }
     else if (tag == DOCSCAN_REC_CRITICAL && cfg->critical_utf8[0])
     {
       size_t ml = strnlen(p, n);

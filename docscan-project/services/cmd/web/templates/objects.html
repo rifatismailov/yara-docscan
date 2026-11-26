@@ -1,0 +1,35 @@
+{{define "objects"}}{{template "head" .}}
+{{with .Data}}
+<h1>Об'єкти</h1>
+<p class="hint">Активний вміст документів, які перевірив DocScan: код макросів VBA, JavaScript і запуск програм у PDF, ярлики,
+DDE-поля, формули Excel 4.0, зовнішні посилання, вбудовані файли й елементи ActiveX. Сховище: {{.Dir}} (90 днів / до 500 МБ),
+ім'я файлу — sha256 документа.</p>
+{{if .Items}}<table><tr><th>коли</th><th>документ</th><th>об'єкти</th><th>рівень</th><th>розмір</th></tr>
+{{range .Items}}<tr><td class="when">{{ts .Time}}</td>
+<td class="path"><a href="/object?sha={{.SHA}}">{{with .Rec}}{{.Path}}{{else}}{{short .SHA 16}}{{end}}</a>{{with .Rec}}<br><span class="hint">{{range .Rules}}{{.}} {{end}}</span>{{end}}</td>
+<td>{{range .Kinds}}<span class="tag">{{.}}</span> {{end}}</td>
+<td>{{with .Rec}}<span class="v v-{{.Verdict}}">{{.Verdict}}</span>{{end}}</td><td class="nowrap">{{mb .Size}}</td></tr>{{end}}
+</table>{{if ge (len .Items) .Max}}<p class="hint">Показано {{.Max}} найновіших.</p>{{end}}
+{{else}}<p class="hint">Збережених об'єктів немає.</p>{{end}}
+{{end}}
+{{template "foot" .}}{{end}}
+
+{{define "object"}}{{template "head" .}}
+{{with .Data}}
+<h1>Об'єкти документа</h1>
+<table class="kv">
+<tr><th>документ (sha256)</th><td><code>{{.SHA}}</code></td></tr>
+<tr><th>збережено</th><td>{{ts .Time}}{{if .Truncate}} · <b class="amber">показано перші 2 МБ</b>{{end}}</td></tr>
+<tr><th>об'єкти</th><td>{{range $i, $s := .Sections}}<a class="tag" href="#o{{$i}}">{{.Name}}{{if .Hits}} <i>{{.Hits}}</i>{{end}}</a> {{end}}</td></tr>
+{{if .Words}}<tr><th>у коді VBA</th><td>{{range .Words}}<span class="tag">{{.K}} <i>{{.N}}</i></span> {{end}}</td></tr>{{end}}
+</table>
+{{if .Recs}}<h3>Де траплявся цей документ</h3><table>{{range .Recs}}<tr><td class="when"><a href="/record?f={{.File}}&o={{.Off}}">{{ts .Time}}</a></td><td><span class="v v-{{.Verdict}}">{{.Verdict}}</span></td><td class="path">{{.Path}}</td><td>{{.Disarm}}</td></tr>{{end}}</table>{{end}}
+<p class="hint">Підсвічено: автозапуск, запуск програм (Shell, PowerShell, cmd…), мережа й адреси, обфускація (eval, Chr, fromCharCode),
+виклики WinAPI. Це підказка, не вердикт — вердикт дає політика DocScan.</p>
+{{range $i, $s := .Sections}}<section class="card" id="o{{$i}}"><h2>{{.Name}}{{if .Title}} <span class="hint path">{{.Title}}</span>{{end}}</h2>
+{{if .Lines}}<pre class="code">{{range .Lines}}<span class="ln{{if .Hit}} hit{{end}}"><i>{{.N}}</i>{{.Text}}</span>
+{{end}}</pre>{{end}}</section>
+{{end}}
+{{end}}
+<p><a href="/objects">← усі об'єкти</a></p>
+{{template "foot" .}}{{end}}
