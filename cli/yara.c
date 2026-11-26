@@ -1472,11 +1472,47 @@ static int handle_message(
 
 // ---- docscan JSON output (--docscan-json) ----
 
+// length of the valid UTF-8 sequence at p (1-4), 0 if it is not one (overlong, surrogate, cut, stray byte)
+static int docscan_utf8_len(const unsigned char* p)
+{
+  unsigned char c = p[0];
+  int n = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+  if (n <= 1)
+    return n;
+  uint32_t cp = c & (0x7F >> n);
+  for (int i = 1; i < n; i++)
+  {
+    if ((p[i] & 0xC0) != 0x80)  // also stops at the terminating NUL
+      return 0;
+    cp = cp << 6 | (p[i] & 0x3F);
+  }
+  static const uint32_t min[5] = {0, 0, 0x80, 0x800, 0x10000};
+  if (cp < min[n] || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+    return 0;
+  return n;
+}
+
+// a JSON string body: escaped, and always valid UTF-8 - evidence can carry bytes that are not (a ZIP name in
+// CP437, a PDF string in PDFDocEncoding, a value cut in the middle of a character); those become U+FFFD,
+// otherwise the whole line is rejected by the watcher / Wazuh
 static void docscan_json_puts(const char* s)
 {
-  for (const char* p = s; *p; p++)
+  for (const unsigned char* p = (const unsigned char*) s; *p;)
   {
-    unsigned char c = (unsigned char) *p;
+    unsigned char c = *p;
+    int n = docscan_utf8_len(p);
+    if (n == 0)
+    {
+      fputs("\xEF\xBF\xBD", stdout);
+      p++;
+      continue;
+    }
+    if (n > 1)
+    {
+      fwrite(p, 1, (size_t) n, stdout);
+      p += n;
+      continue;
+    }
     switch (c)
     {
     case '"': fputs("\\\"", stdout); break;
@@ -1490,6 +1526,7 @@ static void docscan_json_puts(const char* s)
       else
         putchar(c);
     }
+    p++;
   }
 }
 
@@ -1525,20 +1562,62 @@ static void docscan_json_evidence(
   *first = 0;
 }
 
+// src as a JSON string body into out (escaped like docscan_json_puts, control characters as \u00XX or - with
+// ctl_space - a space; never cut inside an escape or a character); returns its length
+static size_t docscan_json_escape(char* out, size_t sz, const char* src, int ctl_space)
+{
+  size_t k = 0;
+  for (const unsigned char* p = (const unsigned char*) src; *p;)
+  {
+    char e[8];
+    size_t el;
+    int n = docscan_utf8_len(p);
+    if (n == 0)  // not UTF-8: U+FFFD
+    {
+      memcpy(e, "\xEF\xBF\xBD", 3);
+      el = 3;
+      n = 1;
+    }
+    else if (n > 1)
+    {
+      memcpy(e, p, (size_t) n);
+      el = (size_t) n;
+    }
+    else if (*p == '"' || *p == '\\')
+    {
+      e[0] = '\\';
+      e[1] = (char) *p;
+      el = 2;
+    }
+    else if (*p < 0x20 && ctl_space)
+    {
+      e[0] = ' ';
+      el = 1;
+    }
+    else if (*p < 0x20)
+      el = (size_t) snprintf(e, sizeof(e), "\\u%04x", *p);
+    else
+    {
+      e[0] = (char) *p;
+      el = 1;
+    }
+    if (k + el + 1 > sz)
+      break;
+    memcpy(out + k, e, el);
+    k += el;
+    p += n;
+  }
+  out[k] = '\0';
+  return k;
+}
+
 // Appends a JSON-quoted, escaped token to a comma-separated list (bounded).
 static void docscan_list_add(char* list, size_t sz, const char* token)
 {
   size_t l = strlen(list);
   char esc[512];
-  size_t k = 0;
-  for (const char* p = token; *p && k + 2 < sizeof(esc); p++)
-  {
-    if (*p == '"' || *p == '\\')
-      esc[k++] = '\\';
-    esc[k++] = *p;
-  }
-  esc[k] = '\0';
-  if (l + strlen(esc) + 4 < sz)
+  size_t k = docscan_json_escape(esc, sizeof(esc), token, 0);
+  if (l + k + 4 < sz)
     snprintf(list + l, sz - l, "%s\"%s\"", l ? "," : "", esc);
 }
 
@@ -1548,21 +1627,8 @@ static void docscan_list_add(char* list, size_t sz, const char* token)
 static void docscan_obj_add(char* obj, size_t sz, const char* key, const char* val)
 {
   char k[256], v[512];
-  size_t a = 0, b = 0;
-  for (const char* p = key; *p && a + 2 < sizeof(k); p++)
-  {
-    if (*p == '"' || *p == '\\') k[a++] = '\\';
-    k[a++] = *p;
-  }
-  k[a] = '\0';
-  for (const char* p = val; *p && b + 2 < sizeof(v); p++)
-  {
-    unsigned char c = (unsigned char) *p;
-    if (c < 0x20) { v[b++] = ' '; continue; }
-    if (c == '"' || c == '\\') v[b++] = '\\';
-    v[b++] = (char) c;
-  }
-  v[b] = '\0';
+  size_t a = docscan_json_escape(k, sizeof(k), key, 0);
+  size_t b = docscan_json_escape(v, sizeof(v), val, 1);
   size_t l = strlen(obj);
   if (l + a + b + 8 < sz)
     snprintf(obj + l, sz - l, "%s{\"rule\":\"%s\",\"description\":\"%s\"}", l ? "," : "", k, v);

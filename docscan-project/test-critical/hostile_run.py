@@ -26,7 +26,8 @@ for fn, e in exp.items():
     crash = rc == "HANG" or (isinstance(rc, int) and (rc < 0 or rc > 255))
     has_json = any(l.startswith("{") for l in out.splitlines())
     x = e["expect"]
-    ok = not crash and has_json and (
+    slow = "max_s" in e and dt > e["max_s"]
+    ok = not crash and not slow and has_json and (
         x == "any" or (x == "queue" and queued) or (x == "noqueue" and not queued) or
         (x == "skip" and not queued and reason) or (x == "skip:password" and "password" in reason) or
         (x == "skip:empty" and "no text" in reason))
@@ -35,6 +36,8 @@ for fn, e in exp.items():
         info = "queued %d fragments, %d chars, %.1f MB JSON" % (o["text_info"]["fragment_count"], o["text_info"]["total_chars"], os.path.getsize(q) / 1e6)
     else:
         info = reason or "not queued"
+    if slow:
+        info += "; SLOW: over %ds" % e["max_s"]
     fails += not ok
     print("%-4s %-24s rc=%-5s %6.1fs  %s   [%s]" % ("ok" if ok else "FAIL", fn, rc, dt, info, e["note"]))
 print("FAILURES: %d of %d" % (fails, len(exp)))

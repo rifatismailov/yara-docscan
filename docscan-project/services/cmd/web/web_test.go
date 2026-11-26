@@ -301,7 +301,6 @@ func TestTempPasswordAndAudit(t *testing.T) {
 	auditHas(t, p, "login-refused")
 	// the hourly purge removes an expired file nobody used
 	newInitialPassword(p, "127.0.0.1:8741")
-	a, _ = readAuth(p)
 	s.purgeTempPassword(time.Now())
 	if !fileExists(p.initialPw()) {
 		t.Fatal("a valid temporary password purged")

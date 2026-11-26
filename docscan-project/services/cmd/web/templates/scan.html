@@ -6,7 +6,7 @@
 {{if .Stale}}<p class="warn">Служба DocScanWatcher не оновлювала стан з {{ts .Updated}} — перевірте, чи вона працює (сторінка «Стан»).</p>{{end}}
 
 <section class="card"><h2>Зараз</h2>
-{{if gt .NotTaken 15}}<p class="error">Служба DocScanWatcher не бере запити вже {{.NotTaken}} с — вона не запущена або зависла (сторінка «Стан»).
+{{if .Stalled}}<p class="error">Служба DocScanWatcher не бере запити вже {{.NotTaken}} с — вона не запущена або зависла (сторінка «Стан»).
 Скан почнеться, щойно служба запрацює, або приберіть запит.</p>{{end}}
 {{if .Pending}}<table><tr><th>у черзі</th><th>дія</th><th>чекає</th><th></th></tr>
 {{range .Pending}}<tr><td class="scanwhat"><b>{{.KindName}}</b> <span class="path">{{join .Paths ", "}}</span></td><td>{{.Action}}</td>

@@ -1702,7 +1702,7 @@ docscan-project/
   test-range/                генератори тестових зразків, run_tests.ps1
   test-critical/             тести третього проходу (Python): run_tests.py, корпус, «компот», ворожі файли,
                              синтетичний набір і якість критичних правил
-  test-samples/generated/    74 тестових зразків (у git); provided/ — реальні, НЕ в git
+  test-samples/generated/    75 тестових зразків (у git); provided/ — реальні, НЕ в git
   fuzz/                      libFuzzer-харнеси, корпус, регресії (build.sh — Мак/Linux, build_windows.ps1 — Windows)
   ci/                        CI одною кнопкою: cirun (Go), build-test-unix.sh, check_verdicts.*, expected-verdicts.tsv,
                              check_watcher.py + combat_*.ps1 (бойовий тест), install_smoke.ps1, loadtest/
@@ -2285,7 +2285,7 @@ cirun, а з іншого модуля Go не дає брати `internal/`). �
 | `ci/install_smoke.ps1` | Крок стенду `install`: пакет цього коміту ставиться як на ПК (`install.ps1`, служба `DocScanWatcher`), кілька зразків у тестову теку — у вотчера мають бути записи з очікуваним вердиктом; потім `uninstall.ps1 -Purge`. |
 | `ci/combat_setup.ps1`, `combat_feed.ps1`, `combat_cleanup.ps1`, `ci/check_watcher.py` | Бойовий тест (`cirun --combat`, Windows): встановлення пакета, подача тестових файлів у теку партіями від SYSTEM, прибирання всього, що приніс тест; `check_watcher.py` звіряє записи `docscan-results.json` з очікуваним (`expected-verdicts.tsv`, `malware/expected.txt`). |
 | `ci/loadtest/` | Навантажувальний тест термінального сервера (RDP-сесії, генератор дій `loadgen.ps1`, звіт `loadtest_report.py`) — див. `DOCSCAN.md`. |
-| `ci/check_verdicts.py` / `.ps1`, `ci/expected-verdicts.tsv` | Документи: вердикт, лікування, повторний скан, оригінали — проти еталона 74 зразків (`--write` — свідома зміна еталона). |
+| `ci/check_verdicts.py` / `.ps1`, `ci/expected-verdicts.tsv` | Документи: вердикт, лікування, повторний скан, оригінали — проти еталона 75 зразків (`--write` — свідома зміна еталона). |
 | `ci/check_corpus.py` | Корпуси й шкідливе ПЗ: вердикти в TSV для звірки Мак ↔ Windows; `expected.txt` — обов'язкові виявлення. |
 | `test-range/gen_test_range.py` | Генерує нешкідливі зразки: `write_docx`, `write_xlsx`, `write_zip`, `rels`, `build_cfb(stream, name)`, `build_cfb_multi`, `vba_project`, `ovba_container`, `build_lnk`, `ole10native`, `ole1_object`, `gen()` / `gen_objects()` / `gen_vba_projects()` / `gen_fp_regressions()` / `gen_archives()`. Вихід (`range/`) — не в git; потрібні файли копіюються в `test-samples/generated/`. |
 | `test-range/run_tests.ps1` | Регресія вручну на Windows: копія зразків → детект+лікування → повторний скан → підсумок. |
@@ -2447,6 +2447,14 @@ Go-вотчері (`services/cmd/watcher/config.go`: `defDocExt` / `defGenExt`) 
 - Документ, який редагують, сканується не частіше ніж раз на `-RescanCooldown`; між сканами проміжні версії
   не перевіряються (перевіряється остання).
 - Шумні індикатори (`invalid_trailer_structure`, `invalid_xref_numbers`, `powershell`, `Contains_VBA_macro_code`, …) мають тег `docscan_info` → `yara_info_matches`, вердикт не змінюють (на 476 легітимних локальних документах: 25 хибних MEDIUM → 0). `DS_PDF_OPENACTION` без JS — INFO (усі 35 таких були легітимні).
+- Ворожа структура не повинна робити скан довгим: кожен розбір лінійний за розміром файлу. PDF — `endobj` / `endstream`
+  шукаються один раз на ділянку, об'єкт без `endobj` закінчується там, де починається наступний, незакриті рядки `(` не
+  переглядаються вдруге (горизонт), рядки за посиланнями входять у бюджет розкодування 96 МБ, пошук об'єкта — хеш-таблиця;
+  RTF — поля `\fldinst` читаються в межах 4 × розмір файлу; OOXML — теги шукаються в межах 4 КБ; CFB — потік читається
+  не далі свого розміру; прев'ю VBA — не більше 65 байтів. Регресії — крок `hostile` (файли з `max_s`: не довше 10 с;
+  до виправлень — хвилини).
+- Аргументи ярлика читаються повністю (до 16 КБ): доповнення сотнями пробілів, щоб команда опинилась «за краєм», не
+  ховає її; у доказах (`lnk_args`) пробіли стиснуті.
 - ZIP: до 3 рівнів вкладеності (zip у zip), до 32 документів усередині, кожен ≤ 64 МБ, разом ≤ 128 МБ; не-документи всередині — вендорними правилами (до 8 МБ на файл, 32 МБ разом); зашифровані частини не читаються (лише імена). ISO 9660 (`.iso`, `.img` з ISO усередині), RAR (4, 5) і 7z — так само (RAR / 7z ще й з межею 512 МБ розпаковування на файл — проти бомб у solid-архівах). VHD/VHDX та образи IMG з FAT — лише вендорні правила на сам файл, без розпакування; у 7z не розпаковуються BZip2 / Deflate64 / ZSTD (імена видно).
 - Переповнення буфера FileSystemWatcher (тисячі файлів разом) → події втрачаються; вотчер через 60 с
   доскановує файли, змінені з того моменту (обхід `-WatchPath` — на великих профілях займає час).

@@ -16,9 +16,11 @@ PHRASE = "Для службового користування"
 exp = {}
 
 
-def put(name, data, expect, note):
+def put(name, data, expect, note, max_s=None):
     open(os.path.join(OUT, name), "wb").write(data)
     exp[name] = {"expect": expect, "note": note}
+    if max_s:
+        exp[name]["max_s"] = max_s  # slower than this = a regression (quadratic paths took minutes)
 
 
 def zbytes(parts, comp=zipfile.ZIP_DEFLATED):
@@ -120,6 +122,16 @@ put("phrase_after_cap.txt", ("слово " * 3000000 + PHRASE).encode("utf-8"), 
 put("phrase_before_cap.txt", (PHRASE + " " + "слово " * 3000000).encode("utf-8"), "queue", "the phrase at the start of 17 MB of text")
 put("only_spaces.txt", b" \t\r\n" * 1000, "skip:empty", "whitespace only")
 put("empty.docx", b"", "any", "empty file")
+
+# --- crafted structures that made the module parsers quadratic (each was minutes, now well under a second)
+put("pdf_obj_no_endobj.pdf", b"%PDF-1.7\n" + b"1 0 obj\n" * 1000000, "any", "1M objects without endobj", 10)
+put("pdf_stream_no_end.pdf", b"%PDF-1.7\n1 0 obj\n" + b"<<>>stream\n" * 800000, "any", "800k streams without endstream", 10)
+put("pdf_ref_bigstring.pdf", b"%PDF-1.7\n1 0 obj\n(" + b"A" * 1000000 + b")\nendobj\n" +
+    b"".join(b"%d 0 obj <</XFA 1 0 R>> endobj\n" % i for i in range(2, 100002)), "any", "100k references to one 1 MB string", 10)
+put("pdf_many_refs.pdf", b"%PDF-1.7\n" + b"".join(b"%d 0 obj <</XFA [(a) %d 0 R]>> endobj\n" % (i, i + 1) for i in range(1, 200001)),
+    "any", "200k objects, each a reference (object lookup)", 10)
+put("pdf_open_parens.pdf", b"%PDF-1.7\n1 0 obj\n<<" + b"(" * 3000000 + b">>\nendobj\n", "any", "3M unclosed literal strings", 10)
+put("rtf_fldinst_unclosed.rtf", b"{\\rtf1 " + b"{\\field{\\*\\fldinst " * 400000, "any", "400k nested unclosed field groups", 10)
 
 json.dump(exp, open(os.path.join(OUT, "hostile.json"), "w"), ensure_ascii=False, indent=1)
 print(len(exp), "hostile files")

@@ -6,6 +6,7 @@
 #include "search.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static uint16_t rd16(const uint8_t* d, size_t n, size_t o)
@@ -272,7 +273,12 @@ void docscan_inspect_lnk(const uint8_t* d, size_t n, docscan_result_t* r)
     pos += liSize;
   }
 
-  char args[512] = "";
+  // the arguments in full: a known trick pads them with hundreds of spaces / line breaks so the command sits
+  // past what a scanner (or the shortcut's properties dialog) shows - the checks below read all of it
+  static const size_t ARGS_MAX = 16384;
+  char* args = (char*) calloc(1, ARGS_MAX);
+  if (args == NULL)
+    return;
   if (hasName)
     pos += cpy_stringdata(d, n, pos, isUnicode, NULL, 0);
   char relpath[512] = "";
@@ -281,7 +287,7 @@ void docscan_inspect_lnk(const uint8_t* d, size_t n, docscan_result_t* r)
   if (hasWorkDir)
     pos += cpy_stringdata(d, n, pos, isUnicode, NULL, 0);
   if (hasArgs)
-    pos += cpy_stringdata(d, n, pos, isUnicode, args, sizeof(args));
+    pos += cpy_stringdata(d, n, pos, isUnicode, args, ARGS_MAX);
 
   // No LinkInfo path (crafted LNKs often carry only a RelativePath).
   if (target[0] == '\0')
@@ -290,7 +296,18 @@ void docscan_inspect_lnk(const uint8_t* d, size_t n, docscan_result_t* r)
     idlist_path(d, idStart, idEnd, target, sizeof(target));
 
   snprintf(r->lnk_target, sizeof(r->lnk_target), "%s", target);
-  snprintf(r->lnk_args, sizeof(r->lnk_args), "%s", args);
+  // evidence: runs of white space collapsed, so the padded command is visible in the 512 bytes
+  {
+    size_t k = 0;
+    for (const char* c = args; *c && k + 1 < sizeof(r->lnk_args); c++)
+    {
+      int ws = *c == ' ' || *c == '\t' || *c == '\r' || *c == '\n';
+      if (!ws || (k > 0 && r->lnk_args[k - 1] != ' '))
+        r->lnk_args[k++] = ws ? ' ' : *c;
+    }
+    while (k > 0 && r->lnk_args[k - 1] == ' ') k--;
+    r->lnk_args[k] = '\0';
+  }
 
   // LOLBin: the leaf name of the target path.
   const char* leaf = target;
@@ -334,4 +351,5 @@ void docscan_inspect_lnk(const uint8_t* d, size_t n, docscan_result_t* r)
       break;
     }
   }
+  free(args);
 }

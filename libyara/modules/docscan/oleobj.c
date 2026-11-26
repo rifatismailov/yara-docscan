@@ -21,7 +21,7 @@ typedef struct
   docscan_result_t* r;
 } ole_ctx;
 
-static void add_activex(docscan_result_t* r, const char* id)
+void docscan_add_activex(docscan_result_t* r, const char* id)
 {
   for (int i = 0; i < r->n_activex; i++)
     if (strcmp(r->activex[i], id) == 0)
@@ -144,31 +144,6 @@ void docscan_record_package(
 // DDE link (=cmd|'/c ...'!A0) is a SUPBOOK record whose virtual path is "server" 0x03 "topic" (as oletools
 // msodde reads it). Each instruction that starts with DDE goes to r->dde[].
 
-static void dde_take(docscan_result_t* r, const char* raw)
-{
-  char ins[512];
-  size_t k = 0;
-  for (const char* s = raw; *s && k + 1 < sizeof(ins); s++)
-  {
-    char c = (*s == '\t' || *s == '\r' || *s == '\n') ? ' ' : *s;
-    if (c != ' ' || (k > 0 && ins[k - 1] != ' '))
-      ins[k++] = c;
-  }
-  while (k > 0 && ins[k - 1] == ' ') k--;
-  ins[k] = '\0';
-  if (k < 4 || (ins[0] | 32) != 'd' || (ins[1] | 32) != 'd' || (ins[2] | 32) != 'e' ||
-      ((ins[3] | 32) != 'a' && ins[3] != ' '))
-    return;
-  docscan_add_dde(r, ins);
-  if ((ins[3] | 32) == 'a')
-    r->dde_auto = 1;
-  else if (docscan_contains_ci((const uint8_t*) ins, k, "cmd") ||
-           docscan_contains_ci((const uint8_t*) ins, k, "powershell") ||
-           docscan_contains_ci((const uint8_t*) ins, k, "mshta") ||
-           docscan_contains_ci((const uint8_t*) ins, k, "rundll32"))
-    r->dde_link = 1;
-}
-
 static void scan_word_fields(const uint8_t* d, size_t n, docscan_result_t* r)
 {
   for (int wide = 0; wide < 2; wide++)
@@ -191,7 +166,7 @@ static void scan_word_fields(const uint8_t* d, size_t n, docscan_result_t* r)
       raw[k] = '\0';
       // the instruction ends with a field mark; then it is a real field, not bytes that look like one
       if (j + step <= n && (d[j] == 0x14 || d[j] == 0x15) && (!wide || d[j + 1] == 0))
-        dde_take(r, raw);
+        docscan_dde_instruction(r, raw);
     }
   }
 }
@@ -260,10 +235,18 @@ static void xlm_append(docscan_result_t* r, const char* s)
   r->xlm_len += l;
 }
 
-// function names (Ftab) of the ids most used by XLM macros; anything else is shown as FUNC_<id>
-static const char* xlm_func(int id)
+// the functions (Ftab ids) most used by XLM macros: name and fixed argument count (-1: variable); anything
+// else is shown as FUNC_<id>
+typedef struct
 {
-  static const struct { int id; const char* name; int argc; } f[] = {
+  int id;
+  const char* name;
+  int argc;
+} xlm_fn;
+
+static const xlm_fn* xlm_func(int id)
+{
+  static const xlm_fn f[] = {
       {0, "COUNT", -1}, {1, "IF", -1}, {2, "ISNA", 1}, {3, "ISERROR", 1}, {4, "SUM", -1}, {8, "ROW", -1},
       {9, "COLUMN", -1}, {10, "NA", 0}, {24, "ABS", 1}, {25, "INT", 1}, {27, "ROUND", 2}, {29, "INDEX", -1},
       {30, "REPT", 2}, {31, "MID", 3}, {32, "LEN", 1}, {33, "VALUE", 1}, {34, "TRUE", 0}, {35, "FALSE", 0},
@@ -280,25 +263,11 @@ static const char* xlm_func(int id)
       {173, "BREAK", 0}, {174, "NEXT", 0}, {175, "INITIATE", 2}, {176, "REQUEST", 2}, {177, "POKE", 3},
       {178, "EXECUTE", 2}, {179, "TERMINATE", 1}, {185, "GET.CELL", -1}, {186, "GET.WORKSPACE", 1},
       {187, "GET.WINDOW", -1}, {188, "GET.DOCUMENT", -1}, {197, "TRUNC", -1}, {201, "UNREGISTER", 1},
-      {219, "ADDRESS", -1}, {247, "REGISTER.ID", -1}, {255, "", -1}, {0, NULL, 0}};
-  for (int i = 0; f[i].name != NULL; i++)
+      {219, "ADDRESS", -1}, {247, "REGISTER.ID", -1}, {255, "", -1}};
+  for (size_t i = 0; i < sizeof(f) / sizeof(f[0]); i++)
     if (f[i].id == id)
-      return f[i].name;
+      return &f[i];
   return NULL;
-}
-
-static int xlm_argc(int id)
-{
-  static const struct { int id; int argc; } f[] = {
-      {2, 1}, {3, 1}, {10, 0}, {24, 1}, {25, 1}, {27, 2}, {30, 2}, {31, 3}, {32, 1}, {33, 1}, {34, 0}, {35, 0},
-      {38, 1}, {39, 2}, {53, 1}, {63, 0}, {65, 3}, {74, 0}, {86, 1}, {89, 0}, {90, 1}, {105, 1}, {106, 1},
-      {108, 2}, {111, 1}, {112, 1}, {113, 1}, {117, 2}, {118, 1}, {119, 4}, {121, 1}, {130, 1}, {131, 1},
-      {133, 1}, {135, 1}, {136, 2}, {137, 2}, {138, 2}, {172, 1}, {173, 0}, {174, 0}, {175, 2}, {176, 2},
-      {177, 3}, {178, 2}, {179, 1}, {186, 1}, {201, 1}, {-1, 0}};
-  for (int i = 0; f[i].id >= 0; i++)
-    if (f[i].id == id)
-      return f[i].argc;
-  return -1;
 }
 
 static void xlm_cell(char* out, size_t sz, uint16_t rw, uint16_t col, int rel_base)
@@ -310,16 +279,10 @@ static void xlm_cell(char* out, size_t sz, uint16_t rw, uint16_t col, int rel_ba
     snprintf(out, sz, "R%uC%d", (unsigned) rw + 1, c + 1);
 }
 
-// parsed expression rgce[cce] -> infix text in out
-static void xlm_decode(const xlm_ctx* x, const uint8_t* e, size_t n, char* out, size_t osz)
+// parsed expression rgce[cce] -> infix text in out; st: the evaluation stack (XLM_STACK items, reused)
+static void xlm_decode(const xlm_ctx* x, char (*st)[XLM_ITEM], const uint8_t* e, size_t n, char* out, size_t osz)
 {
-  char (*st)[XLM_ITEM] = (char (*)[XLM_ITEM]) calloc(XLM_STACK, XLM_ITEM);
   int sp = 0, bad = 0;
-  if (st == NULL)
-  {
-    snprintf(out, osz, "…");
-    return;
-  }
 #define PUSH(...) do { if (sp < XLM_STACK) snprintf(st[sp++], XLM_ITEM, __VA_ARGS__); else bad = 1; } while (0)
   size_t i = 0;
   while (i < n && !bad)
@@ -425,7 +388,8 @@ static void xlm_decode(const xlm_ctx* x, const uint8_t* e, size_t n, char* out, 
         if (i + 2 > n) { bad = 1; break; }
         id = rd16(e, i);
         i += 2;
-        argc = xlm_argc(id);
+        const xlm_fn* fn = xlm_func(id);
+        argc = fn != NULL ? fn->argc : -1;
         if (argc < 0)
           argc = sp > 0 ? 1 : 0;  // not in the table: shown with one argument
       }
@@ -441,7 +405,8 @@ static void xlm_decode(const xlm_ctx* x, const uint8_t* e, size_t n, char* out, 
       if (argc > sp)
         argc = sp;
       char call[XLM_ITEM];
-      const char* nm = cmd ? NULL : xlm_func(id);
+      const xlm_fn* known = cmd ? NULL : xlm_func(id);
+      const char* nm = known != NULL ? known->name : NULL;
       char fn[24];
       if (nm == NULL)
         snprintf(fn, sizeof(fn), cmd ? "CMD_%u" : "FUNC_%u", id);
@@ -512,7 +477,6 @@ static void xlm_decode(const xlm_ctx* x, const uint8_t* e, size_t n, char* out, 
     l += (size_t) snprintf(out + l, osz - l, "%s%s", k ? " " : "", st[k]);
   if (bad && l < osz)
     snprintf(out + l, osz - l, "%s…", l ? " " : "");
-  free(st);
 }
 
 static void scan_biff(const uint8_t* d, size_t n, docscan_result_t* r)
@@ -573,7 +537,7 @@ static void scan_biff(const uint8_t* d, size_t n, docscan_result_t* r)
         char vp[512], ins[520];
         biff_str(d, body + len, body + 4, cch, vp, sizeof(vp));
         snprintf(ins, sizeof(ins), "DDE %s", vp);
-        dde_take(r, ins);
+        docscan_dde_instruction(r, ins);
       }
     }
     p = body + len;
@@ -589,7 +553,8 @@ static void scan_biff(const uint8_t* d, size_t n, docscan_result_t* r)
       xlm_append(r, line);
     }
   char* f = (char*) malloc(8192);
-  for (int s = 0; s < ns && f != NULL; s++)
+  char (*st)[XLM_ITEM] = (char (*)[XLM_ITEM]) malloc((size_t) XLM_STACK * XLM_ITEM);
+  for (int s = 0; s < ns && f != NULL && st != NULL; s++)
   {
     static const char* states[] = {"", " (hidden)", " (very hidden)", ""};
     char head[200];
@@ -612,7 +577,7 @@ static void scan_biff(const uint8_t* d, size_t n, docscan_result_t* r)
         {
           char cell[24], line[8300];
           xlm_cell(cell, sizeof(cell), rd16(d, body), rd16(d, body + 2), 0);
-          xlm_decode(&x, d + body + 22, cce, f, 8192);
+          xlm_decode(&x, st, d + body + 22, cce, f, 8192);
           snprintf(line, sizeof(line), "%s: =%s\n", cell, f);
           xlm_append(r, line);
         }
@@ -620,6 +585,7 @@ static void scan_biff(const uint8_t* d, size_t n, docscan_result_t* r)
       q = body + len;
     }
   }
+  free(st);
   free(f);
   free(x.names);
 }
@@ -823,7 +789,7 @@ static int on_stream(const char* name, const uint8_t* data, size_t size, void* u
     docscan_add_part(c->r, pn, data, size);
   }
   else if (strcmp(name, "\x03OCXNAME") == 0)
-    add_activex(c->r, "ocx");
+    docscan_add_activex(c->r, "ocx");
   else if (strcmp(name, "Workbook") == 0 || strcmp(name, "Book") == 0)
   {
     uint8_t* plain = xls_decrypt(data, size);
@@ -845,9 +811,4 @@ void docscan_scan_ole_objects(
 {
   ole_ctx c = {source, r};
   docscan_cfb_foreach_named_stream(data, size, on_stream, &c);
-}
-
-void docscan_add_activex(docscan_result_t* r, const char* id)
-{
-  add_activex(r, id);
 }

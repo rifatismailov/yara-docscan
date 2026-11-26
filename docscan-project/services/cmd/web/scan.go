@@ -99,7 +99,8 @@ type scanData struct {
 	Active   []wScanRun
 	History  []wScanRun
 	Pending  []pendingReq // запити, яких служба ще не взяла
-	NotTaken int          // найстаріший запит чекає стільки секунд (> pendingWarn — служба не працює?)
+	NotTaken int          // найстаріший запит чекає стільки секунд
+	Stalled  bool         // NotTaken > pendingWarn: служба не працює?
 	USBSet   string       // settings.json usb_scan
 	USBNow   string       // що діє (status.json від служби)
 	Stale    bool         // служба давно не оновлювала стан
@@ -153,6 +154,7 @@ func (s *server) scanData() scanData {
 	for _, r := range d.Pending {
 		if r.Age > d.NotTaken {
 			d.NotTaken = r.Age
+			d.Stalled = r.Age > pendingWarn
 		}
 	}
 	if set, err := readSettings(s.p); err == nil {

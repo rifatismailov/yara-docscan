@@ -57,13 +57,15 @@ static int i32_push(i32buf* b, int32_t v)
   return 0;
 }
 
-// Follow a FAT chain over the main file, concatenating sectors into out.
+// Follow a FAT chain over the main file, concatenating sectors into out, up to want bytes (the stream's
+// declared size): thousands of directory entries pointing into one long chain must not each copy all of it.
 static void read_chain(
     const uint8_t* data,
     size_t size,
     uint32_t sectorSize,
     const i32buf* fat,
     int32_t start,
+    size_t want,
     docscan_buf* out)
 {
   // A chain can't be longer than the number of sectors in the file; anything
@@ -81,7 +83,7 @@ static void read_chain(
       end = size;
     if (docscan_buf_push(out, data + o, end - o))
       break;
-    if (out->len > CFB_MAX_BUILD)
+    if (out->len >= want)
       break;
     sid = fat->p[sid];
     g++;
@@ -168,7 +170,7 @@ static int cfb_walk(
   }
 
   // 3) Directory stream.
-  read_chain(data, size, sectorSize, &fat, firstDir, &dir);
+  read_chain(data, size, sectorSize, &fat, firstDir, CFB_MAX_BUILD, &dir);
   if (dir.len < 128)
     goto done;
   size_t nEnt = dir.len / 128;
@@ -176,7 +178,7 @@ static int cfb_walk(
   // 4) Mini stream (root entry's start sector is at dir+116).
   {
     int32_t rootStart = i32(dir.p, dir.len, 116);
-    read_chain(data, size, sectorSize, &fat, rootStart, &mini);
+    read_chain(data, size, sectorSize, &fat, rootStart, CFB_MAX_BUILD, &mini);
   }
 
   // 5) Mini FAT.
@@ -251,7 +253,7 @@ static int cfb_walk(
           end = mini.len;
         if (docscan_buf_push(&sb, mini.p + o, end - o))
           break;
-        if (sb.len > max_stream)
+        if (sb.len >= (size_t) ssize)
           break;
         sid = mfat.p[sid];
         g++;
@@ -259,7 +261,7 @@ static int cfb_walk(
     }
     else
     {
-      read_chain(data, size, sectorSize, &fat, start, &sb);
+      read_chain(data, size, sectorSize, &fat, start, (size_t) ssize, &sb);
     }
 
     size_t used = (sb.len < (size_t) ssize) ? sb.len : (size_t) ssize;

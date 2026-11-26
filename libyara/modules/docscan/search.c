@@ -17,15 +17,19 @@ const uint8_t* docscan_memmem(
   if (hay == NULL || needle == NULL || hay_len < needle_len)
     return NULL;
 
-  const uint8_t first = needle[0];
-  size_t last = hay_len - needle_len;
-
-  for (size_t i = 0; i <= last; i++)
+  // candidates by the first byte through memchr (vectorised in every C library): the module runs dozens of
+  // these searches over each whole file
+  const uint8_t* p = hay;
+  const uint8_t* last = hay + (hay_len - needle_len);
+  while (p <= last)
   {
-    if (hay[i] == first && memcmp(hay + i, needle, needle_len) == 0)
-      return hay + i;
+    p = (const uint8_t*) memchr(p, needle[0], (size_t) (last - p) + 1);
+    if (p == NULL)
+      return NULL;
+    if (memcmp(p, needle, needle_len) == 0)
+      return p;
+    p++;
   }
-
   return NULL;
 }
 
