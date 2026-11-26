@@ -112,11 +112,14 @@ void docscan_record_package(
       if (*c == '\\' || *c == '/')
         name = c + 1;
   }
+  docscan_package_t* pk = NULL;
   if (r->n_packages < DOCSCAN_MAX_PACKAGES)
   {
-    docscan_package_t* pk = &r->packages[r->n_packages++];
+    pk = &r->packages[r->n_packages++];
     snprintf(pk->name, sizeof(pk->name), "%s", name);
     snprintf(pk->source, sizeof(pk->source), "%s", source ? source : "");
+    snprintf(pk->path, sizeof(pk->path), "%s", path);
+    pk->size = 0;
   }
 
   // the carried file itself -> second scan
@@ -131,6 +134,8 @@ void docscan_record_package(
       size_t avail = n - p;
       if (ds == 0 || ds > avail)
         ds = (uint32_t) avail;
+      if (pk != NULL)
+        pk->size = ds;
       char pn[256];
       snprintf(pn, sizeof(pn), "%s!%s", source ? source : "", name);
       docscan_add_part(r, pn, d + p, ds);

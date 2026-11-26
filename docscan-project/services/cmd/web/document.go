@@ -292,6 +292,9 @@ func parseObjects(text string) []objSection {
 	var out []objSection
 	var body []string
 	flush := func() {
+		for len(body) > 0 && strings.TrimSpace(body[len(body)-1]) == "" {
+			body = body[:len(body)-1] // a section with only its title: no empty code box (it showed a lone "1")
+		}
 		if len(out) > 0 && len(body) > 0 {
 			out[len(out)-1].Lines, out[len(out)-1].Hits = highlight(strings.Join(body, "\n"), suspiciousObj, nil)
 		}
