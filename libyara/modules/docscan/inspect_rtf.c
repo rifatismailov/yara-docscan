@@ -63,14 +63,14 @@ static void scan_objdata(const uint8_t* d, size_t n, docscan_result_t* r)
 {
   size_t i = 0;
   int objects = 0;
+  uint8_t* buf = NULL;
   while (i < n && objects++ < 64)
   {
     const uint8_t* at = docscan_memmem(d + i, n - i, "\\objdata", 8);
     if (at == NULL)
       break;
     size_t p = (size_t) (at - d) + 8;
-    uint8_t* buf = (uint8_t*) malloc(RTF_MAX_OBJ);
-    if (buf == NULL)
+    if (buf == NULL && (buf = (uint8_t*) malloc(RTF_MAX_OBJ)) == NULL)
       return;
     size_t bl = 0;
     int hi = -1;
@@ -99,9 +99,9 @@ static void scan_objdata(const uint8_t* d, size_t n, docscan_result_t* r)
       docscan_add_part(r, pn, buf, bl);  // decoded object -> second scan
       parse_ole1(buf, bl, r);
     }
-    free(buf);
     i = p;
   }
+  free(buf);
 }
 
 // ---- DDE fields: {\field{\*\fldinst DDEAUTO c:\\windows\\system32\\cmd.exe "/k ..."}{\fldrslt ...}} ----
@@ -115,20 +115,25 @@ static int rtf_alpha(uint8_t c)
   return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
-// the end of the group whose content starts at d[i] (index after its '}'), skipping escapes
-static size_t rtf_group_end(const uint8_t* d, size_t n, size_t i)
+// the end of the group whose content starts at d[i] (index after its '}'), skipping escapes. *work: bytes
+// the field scan may still read - an unclosed group runs to the end of the file, and thousands of them (nested
+// unclosed \fldinst) would read it thousands of times; when it is used up the group ends where the reading stopped
+static size_t rtf_group_end(const uint8_t* d, size_t n, size_t i, size_t* work)
 {
+  size_t lim = n - i > *work ? i + *work : n, from = i;
   int depth = 1;
-  for (; i < n; i++)
+  for (; i < lim; i++)
   {
-    if (d[i] == '\\' && i + 1 < n)
+    if (d[i] == '\\' && i + 1 < lim)
       i++;
     else if (d[i] == '{')
       depth++;
     else if (d[i] == '}' && --depth == 0)
-      return i + 1;
+      break;
   }
-  return n;
+  size_t end = i < lim ? i + 1 : lim;
+  *work -= end - from < *work ? end - from : *work;
+  return end;
 }
 
 static void rtf_put(char* out, size_t* k, size_t sz, uint32_t c)
@@ -144,10 +149,10 @@ static void rtf_put(char* out, size_t* k, size_t sz, uint32_t c)
 }
 
 // the text of the field instruction group whose content starts at d[i]
-static void rtf_fldinst_text(const uint8_t* d, size_t n, size_t i, char* out, size_t sz)
+static void rtf_fldinst_text(const uint8_t* d, size_t n, size_t i, char* out, size_t sz, size_t* work)
 {
   size_t k = 0;
-  size_t end = rtf_group_end(d, n, i);
+  size_t end = rtf_group_end(d, n, i, work);
   int skip_fallback = 0;  // after \uN: the next character is the ANSI fallback of that character
   while (i < end)
   {
@@ -158,7 +163,7 @@ static void rtf_fldinst_text(const uint8_t* d, size_t n, size_t i, char* out, si
       while (j < end && (d[j] == ' ' || d[j] == '\r' || d[j] == '\n')) j++;
       if (j + 1 < end && d[j] == '\\' && d[j + 1] == '*')
       {
-        i = rtf_group_end(d, end, j);  // {\*\destination ...}: not instruction text
+        i = rtf_group_end(d, end, j, work);  // {\*\destination ...}: not instruction text
         continue;
       }
       i++;
@@ -233,33 +238,17 @@ static void rtf_fldinst_text(const uint8_t* d, size_t n, size_t i, char* out, si
 
 static void scan_fields(const uint8_t* d, size_t n, docscan_result_t* r)
 {
-  for (size_t i = 0; i + 8 < n && r->n_dde < DOCSCAN_MAX_DDE; i++)
+  size_t work = 4 * n + (1u << 20);  // all field groups read together, see rtf_group_end
+  for (size_t i = 0; i + 8 < n && r->n_dde < DOCSCAN_MAX_DDE && work > 0; i++)
   {
     if (d[i] != '\\' || !docscan_rtf_control_word_at(d, n, i, "fldinst"))
       continue;
     size_t p = i + 8;
     if (p < n && d[p] == ' ')
       p++;
-    char raw[512], ins[512];
-    rtf_fldinst_text(d, n, p, raw, sizeof(raw));
-    // spaces collapsed, trimmed
-    size_t k = 0;
-    for (const char* s = raw; *s && k + 1 < sizeof(ins); s++)
-      if (*s != ' ' || (k > 0 && ins[k - 1] != ' '))
-        ins[k++] = *s;
-    while (k > 0 && ins[k - 1] == ' ') k--;
-    ins[k] = '\0';
-    if ((ins[0] | 32) != 'd' || (ins[1] | 32) != 'd' || (ins[2] | 32) != 'e' ||
-        ((ins[3] | 32) != 'a' && ins[3] != ' '))
-      continue;
-    docscan_add_dde(r, ins);
-    if ((ins[3] | 32) == 'a')
-      r->dde_auto = 1;
-    else if (docscan_contains_ci((const uint8_t*) ins, k, "cmd") ||
-             docscan_contains_ci((const uint8_t*) ins, k, "powershell") ||
-             docscan_contains_ci((const uint8_t*) ins, k, "mshta") ||
-             docscan_contains_ci((const uint8_t*) ins, k, "rundll32"))
-      r->dde_link = 1;
+    char raw[512];
+    rtf_fldinst_text(d, n, p, raw, sizeof(raw), &work);
+    docscan_dde_instruction(r, raw);
   }
 }
 

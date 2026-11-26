@@ -383,6 +383,7 @@ typedef struct
   int collect;    // 1 - collect into buf instead
   char* buf;
   size_t len, cap;
+  int lost;       // collect: a chunk could not be kept - the records after it are not where they seem
 } pump_t;
 
 static DWORD WINAPI pump(LPVOID p)
@@ -406,12 +407,20 @@ static DWORD WINAPI pump(LPVOID p)
         while (nc < s->len + n) nc *= 2;
         char* nb = (char*) realloc(s->buf, nc);
         if (nb == NULL)
-          continue;  // out of memory: the record is lost, reported as truncated below
+        {
+          // out of memory: nothing after this can be trusted (a later chunk appended in its place would be
+          // read as record headers - a disarm record of random bytes); the rest is drained, nothing applied
+          s->lost = 1;
+          continue;
+        }
         s->buf = nb;
         s->cap = nc;
       }
-      memcpy(s->buf + s->len, chunk, n);
-      s->len += n;
+      if (!s->lost)
+      {
+        memcpy(s->buf + s->len, chunk, n);
+        s->len += n;
+      }
     }
   }
   return 0;
@@ -1043,6 +1052,11 @@ int docscan_broker_run(const docscan_broker_cfg* cfg, int* exit_code)
     int ok = confine_lines("broker: ") && code == 0;
     printf("RESULT: %s\n", ok ? "CONFINED" : "NOT CONFINED");
     rc = ok ? EXIT_SUCCESS : EXIT_FAILURE;
+  }
+  else if (pr.lost)
+  {
+    fprintf(stderr, "error: docscan worker: result lost (out of memory) - nothing applied\n");
+    rc = EXIT_FAILURE;
   }
   else
   {

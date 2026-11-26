@@ -35,6 +35,7 @@ fields_clean.doc	INFO	-	INFO
 image_clean.iso	INFO	-	INFO
 image_lnk.iso	HIGH	quarantined	DELETED
 lnk_lolbin.lnk	HIGH	deleted	DELETED
+lnk_padded_args.lnk	HIGH	deleted	DELETED
 lnk_remote_exec.lnk	HIGH	deleted	DELETED
 macro_deep_shell.docm	HIGH	removed	INFO
 macro_deleted.xls	INFO	-	INFO

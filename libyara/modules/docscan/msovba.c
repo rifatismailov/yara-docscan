@@ -36,7 +36,11 @@ uint8_t* docscan_msovba_decompress(
 
     if (!compressed)
     {
-      if (pos < chunkEnd && docscan_buf_push(&out, buf + pos, chunkEnd - pos))
+      // no more than max_out + 1: a 64-byte preview of each of thousands of candidates must not copy 4 KB
+      size_t take = chunkEnd > pos ? chunkEnd - pos : 0;
+      if (take > max_out + 1 - out.len)
+        take = max_out + 1 - out.len;
+      if (take > 0 && docscan_buf_push(&out, buf + pos, take))
         goto fail;
       pos = chunkEnd;
     }

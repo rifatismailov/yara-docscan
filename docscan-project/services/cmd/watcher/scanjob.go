@@ -236,15 +236,6 @@ func (c *scanCache) save() {
 	}
 }
 
-func (c *scanCache) size() int {
-	if c == nil {
-		return 0
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return len(c.set)
-}
-
 // rulesKey — відбиток правил, з якими працює watcher (кеш дійсний лише з ними).
 func rulesKey(files ...string) string {
 	h := sha256.New()

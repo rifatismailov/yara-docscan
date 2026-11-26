@@ -74,8 +74,9 @@ static int hexval(uint8_t c)
 
 // "stream" at i is a stream start whose data can be skipped: preceded by ">>" (spaces allowed), followed
 // by CR / LF, and not an object stream: /Type /ObjStm holds ordinary objects (dictionaries with /JS ...),
-// and an uncompressed one must be read like the rest of the file
-static int pdf_stream_at(const uint8_t* d, size_t n, size_t i)
+// and an uncompressed one must be read like the rest of the file. obj: index after the last "obj" keyword the
+// lexer passed (the start of this stream's dictionary; looked at only within 4 KB)
+static int pdf_stream_at(const uint8_t* d, size_t n, size_t i, size_t obj)
 {
   if (i + 7 > n || memcmp(d + i, "stream", 6) != 0 || (d[i + 6] != '\r' && d[i + 6] != '\n'))
     return 0;
@@ -84,24 +85,20 @@ static int pdf_stream_at(const uint8_t* d, size_t n, size_t i)
     k--;
   if (k < 2 || d[k - 1] != '>' || d[k - 2] != '>')
     return 0;
-  // the stream dictionary: back to the "obj" keyword of this object (at most 4 KB)
-  size_t from = (k > 4096) ? k - 4096 : 0;
-  size_t s = from;
-  for (size_t j = k; j >= from + 3; j--)
-    if (memcmp(d + j - 3, "obj", 3) == 0)
-    {
-      s = j;
-      break;
-    }
+  size_t s = obj <= k && k - obj <= 4096 ? obj : (k > 4096 ? k - 4096 : 0);
   // a compressed object stream (/Filter) is binary like any other: skipped
   return docscan_memmem(d + s, k - s, "/ObjStm", 7) == NULL ||
          docscan_memmem(d + s, k - s, "/Filter", 7) != NULL;
 }
 
 // end of a literal string starting at d[i] == '(' (index after ')'), or 0 when it does not end soon or
-// holds control bytes: then the '(' is a byte of binary data (a stream not recognised), not a string
-static size_t pdf_string_end(const uint8_t* d, size_t n, size_t i)
+// holds control bytes: then the '(' is a byte of binary data (a stream not recognised), not a string.
+// *horizon: a string that ran to its limit without closing sets it there; a caller does not try again before
+// it (thousands of unclosed '(' would otherwise rescan the same megabyte each - minutes on a crafted file)
+static size_t pdf_string_end(const uint8_t* d, size_t n, size_t i, size_t* horizon)
 {
+  if (i < *horizon)
+    return 0;
   size_t lim = (n - i > PDF_MAX_STRING) ? i + PDF_MAX_STRING : n;
   int depth = 0;
   for (size_t j = i; j < lim; j++)
@@ -115,7 +112,33 @@ static size_t pdf_string_end(const uint8_t* d, size_t n, size_t i)
     else if (d[j] == ')' && --depth == 0)
       return j + 1;
   }
+  *horizon = lim;
   return 0;
+}
+
+// the name token at d[i] == '/' (#xx decoded) into out; returns the index after it
+static size_t pdf_read_name(const uint8_t* d, size_t n, size_t i, char* out, size_t sz, int* too_long)
+{
+  size_t k = 0;
+  size_t j = i + 1;
+  *too_long = 0;
+  while (j < n && !pdf_is_delim(d[j]))
+  {
+    int ch = d[j];
+    if (ch == '#' && j + 2 < n && hexval(d[j + 1]) >= 0 && hexval(d[j + 2]) >= 0)
+    {
+      ch = hexval(d[j + 1]) * 16 + hexval(d[j + 2]);
+      j += 3;
+    }
+    else
+      j++;
+    if (k < sz - 1)
+      out[k++] = (char) ch;
+    else
+      *too_long = 1;
+  }
+  out[k] = '\0';
+  return j > i + 1 ? j : i + 1;
 }
 
 static int pdf_names(const uint8_t* d, size_t n)
@@ -135,12 +158,15 @@ static int pdf_names(const uint8_t* d, size_t n)
       {NULL, 0}};
 
   int found = 0;
-  size_t i = 0;
+  size_t i = 0, obj = 0, horizon = 0;
+  int no_endstream = 0;  // once there is no "endstream" ahead, there is none for any later stream either
   while (i < n)
   {
     uint8_t c = d[i];
 
-    if (c == 's' && pdf_stream_at(d, n, i))
+    if (c == 'o' && i + 3 <= n && memcmp(d + i, "obj", 3) == 0)
+      obj = i + 3;
+    else if (c == 's' && !no_endstream && pdf_stream_at(d, n, i, obj))
     {
       const uint8_t* e = docscan_memmem(d + i + 6, n - i - 6, "endstream", 9);
       if (e != NULL)
@@ -148,6 +174,7 @@ static int pdf_names(const uint8_t* d, size_t n)
         i = (size_t) (e - d) + 9;
         continue;
       }
+      no_endstream = 1;
     }
     else if (c == '%')
     {
@@ -156,7 +183,7 @@ static int pdf_names(const uint8_t* d, size_t n)
     }
     else if (c == '(')
     {
-      size_t e = pdf_string_end(d, n, i);
+      size_t e = pdf_string_end(d, n, i, &horizon);
       if (e != 0)
       {
         i = e;
@@ -166,32 +193,12 @@ static int pdf_names(const uint8_t* d, size_t n)
     else if (c == '/')
     {
       char name[16];
-      size_t k = 0;
-      int too_long = 0;
-      size_t j = i + 1;
-      while (j < n && !pdf_is_delim(d[j]))
-      {
-        int ch = d[j];
-        if (ch == '#' && j + 2 < n && hexval(d[j + 1]) >= 0 && hexval(d[j + 2]) >= 0)
-        {
-          ch = hexval(d[j + 1]) * 16 + hexval(d[j + 2]);
-          j += 3;
-        }
-        else
-          j++;
-        if (k < sizeof(name) - 1)
-          name[k++] = (char) ch;
-        else
-          too_long = 1;
-      }
-      if (!too_long)
-      {
-        name[k] = '\0';
-        for (int t = 0; keys[t].name != NULL; t++)
-          if (strcmp(name, keys[t].name) == 0)
-            found |= keys[t].flag;
-      }
-      i = (j > i + 1) ? j : i + 1;
+      int too_long;
+      size_t j = pdf_read_name(d, n, i, name, sizeof(name), &too_long);
+      for (int t = 0; !too_long && keys[t].name != NULL; t++)
+        if (strcmp(name, keys[t].name) == 0)
+          found |= keys[t].flag;
+      i = j;
       continue;
     }
     i++;
@@ -234,6 +241,8 @@ typedef struct
 {
   pdf_obj* obj;
   int n_obj, cap_obj;
+  int* map;                        // object number -> index of its last definition (open addressing), map_n slots
+  size_t map_n;
   uint8_t* owned[PDF_MAX_OBJSTM];  // decoded object streams (packed objects point into them)
   size_t owned_n[PDF_MAX_OBJSTM];
   int n_owned;
@@ -270,34 +279,10 @@ static size_t pdf_skip_ws(const uint8_t* d, size_t n, size_t i)
   }
 }
 
-// the name token at d[i] == '/' (#xx decoded) into out; returns the index after it
-static size_t pdf_read_name(const uint8_t* d, size_t n, size_t i, char* out, size_t sz, int* too_long)
-{
-  size_t k = 0;
-  size_t j = i + 1;
-  *too_long = 0;
-  while (j < n && !pdf_is_delim(d[j]))
-  {
-    int ch = d[j];
-    if (ch == '#' && j + 2 < n && hexval(d[j + 1]) >= 0 && hexval(d[j + 2]) >= 0)
-    {
-      ch = hexval(d[j + 1]) * 16 + hexval(d[j + 2]);
-      j += 3;
-    }
-    else
-      j++;
-    if (k < sz - 1)
-      out[k++] = (char) ch;
-    else
-      *too_long = 1;
-  }
-  out[k] = '\0';
-  return j > i + 1 ? j : i + 1;
-}
-
 // the index after the next name /key from i (strings and comments skipped), or PDF_NONE
 static size_t pdf_find_name(const uint8_t* d, size_t n, size_t i, const char* key)
 {
+  size_t horizon = 0;
   while (i < n)
   {
     uint8_t c = d[i];
@@ -308,7 +293,7 @@ static size_t pdf_find_name(const uint8_t* d, size_t n, size_t i, const char* ke
     }
     if (c == '(')
     {
-      size_t e = pdf_string_end(d, n, i);
+      size_t e = pdf_string_end(d, n, i, &horizon);
       i = e ? e : i + 1;
       continue;
     }
@@ -440,13 +425,14 @@ static void pdf_lit_string(const uint8_t* d, size_t n, size_t i, docscan_buf* ou
   }
 }
 
-// hex string at d[i] == '<' decoded into out
-static void pdf_hex_string(const uint8_t* d, size_t n, size_t i, docscan_buf* out)
+// hex digits up to '>' (anything else skipped; an odd last digit is followed by 0) into out, at most cap bytes:
+// a hex string and the ASCIIHexDecode filter
+static void pdf_hex_decode(const uint8_t* s, size_t n, size_t cap, docscan_buf* out)
 {
   int hi = -1;
-  for (size_t j = i + 1; j < n && d[j] != '>' && out->len < PDF_STREAM_MAX; j++)
+  for (size_t j = 0; j < n && s[j] != '>' && out->len < cap; j++)
   {
-    int v = hexval(d[j]);
+    int v = hexval(s[j]);
     if (v < 0)
       continue;
     if (hi < 0)
@@ -458,11 +444,17 @@ static void pdf_hex_string(const uint8_t* d, size_t n, size_t i, docscan_buf* ou
       hi = -1;
     }
   }
-  if (hi >= 0)
+  if (hi >= 0 && out->len < cap)
   {
     uint8_t b = (uint8_t) (hi << 4);
     docscan_buf_push(out, &b, 1);
   }
+}
+
+// hex string at d[i] == '<' decoded into out
+static void pdf_hex_string(const uint8_t* d, size_t n, size_t i, docscan_buf* out)
+{
+  pdf_hex_decode(d + i + 1, n - i - 1, PDF_STREAM_MAX, out);
 }
 
 // a text string with a UTF-16 byte order mark -> UTF-8 (anything else is left as it is)
@@ -600,40 +592,21 @@ static uint8_t* pdf_inflate(const uint8_t* s, size_t n, size_t cap, size_t* on)
   return NULL;
 }
 
-static uint8_t* pdf_ahx(const uint8_t* s, size_t n, size_t* on)
+static uint8_t* pdf_ahx(const uint8_t* s, size_t n, size_t cap, size_t* on)
 {
   docscan_buf b = {0};
-  int hi = -1;
-  for (size_t i = 0; i < n && s[i] != '>'; i++)
-  {
-    int v = hexval(s[i]);
-    if (v < 0)
-      continue;
-    if (hi < 0)
-      hi = v;
-    else
-    {
-      uint8_t c = (uint8_t) (hi << 4 | v);
-      docscan_buf_push(&b, &c, 1);
-      hi = -1;
-    }
-  }
-  if (hi >= 0)
-  {
-    uint8_t c = (uint8_t) (hi << 4);
-    docscan_buf_push(&b, &c, 1);
-  }
+  pdf_hex_decode(s, n, cap, &b);
   *on = b.len;
   return b.p;
 }
 
-static uint8_t* pdf_a85(const uint8_t* s, size_t n, size_t* on)
+static uint8_t* pdf_a85(const uint8_t* s, size_t n, size_t cap, size_t* on)
 {
   docscan_buf b = {0};
   uint32_t t = 0;
   int k = 0;
   size_t i = (n >= 2 && s[0] == '<' && s[1] == '~') ? 2 : 0;
-  for (; i < n; i++)
+  for (; i < n && b.len < cap; i++)
   {
     uint8_t c = s[i];
     if (c == '~')
@@ -894,9 +867,9 @@ static uint8_t* pdf_decode(pdf_doc* doc, const pdf_obj* o, const uint8_t* dict, 
       if (strcmp(f[k], "FlateDecode") == 0 || strcmp(f[k], "Fl") == 0)
         o = pdf_inflate(in, cn, cap, &olen);
       else if (strcmp(f[k], "ASCIIHexDecode") == 0 || strcmp(f[k], "AHx") == 0)
-        o = pdf_ahx(in, cn, &olen);
+        o = pdf_ahx(in, cn, cap, &olen);
       else if (strcmp(f[k], "ASCII85Decode") == 0 || strcmp(f[k], "A85") == 0)
-        o = pdf_a85(in, cn, &olen);
+        o = pdf_a85(in, cn, cap, &olen);
       else if (strcmp(f[k], "LZWDecode") == 0 || strcmp(f[k], "LZW") == 0)
         o = pdf_lzw(in, cn, cap, &olen);
       else if (strcmp(f[k], "RunLengthDecode") == 0 || strcmp(f[k], "RL") == 0)
@@ -939,10 +912,15 @@ static void pdf_add_obj(pdf_doc* doc, uint32_t num, uint32_t gen, const uint8_t*
   o->packed = packed;
 }
 
-// "N G obj" ... "endobj" of the file
+// "N G obj" ... "endobj" of the file. "endobj" is searched once per stretch: a file of "obj" keywords without
+// it must not rescan the rest of the file for each. An object without "endobj" ends where the next one starts
+// (otherwise each of them spans the whole rest of the file and every later look at an object reads it again).
 static void pdf_index_file(pdf_doc* doc, const uint8_t* d, size_t n)
 {
   size_t i = 0;
+  const uint8_t* ahead = NULL;  // the next "endobj" found, or NULL when there is none further on
+  int searched = 0;
+  int open = -1;                // the last object, when it has no "endobj"
   while (i + 3 <= n)
   {
     const uint8_t* o = docscan_memmem(d + i, n - i, "obj", 3);
@@ -967,12 +945,21 @@ static void pdf_index_file(pdf_doc* doc, const uint8_t* d, size_t n)
     size_t t = s;
     if (s == r || (s > 0 && !pdf_is_delim(d[s - 1])) || !pdf_uint(d, r, &t, &num))
       continue;
-    const uint8_t* e = docscan_memmem(d + next, n - next, "endobj", 6);
+    if (!searched || (ahead != NULL && ahead < d + next))
+    {
+      ahead = docscan_memmem(d + next, n - next, "endobj", 6);
+      searched = 1;
+    }
+    const uint8_t* e = ahead;
     size_t end = e ? (size_t) (e - d) : n;
     uint32_t gen = 0;
     size_t gp = g;
     pdf_uint(d, q, &gp, &gen);
+    if (open >= 0 && doc->obj[open].p + doc->obj[open].n > d + s)
+      doc->obj[open].n = (size_t) (d + s - doc->obj[open].p);
+    int before = doc->n_obj;
     pdf_add_obj(doc, num, gen, d + next, end - next, 0);
+    open = e == NULL && doc->n_obj > before ? doc->n_obj - 1 : -1;
     if (e != NULL)
       i = end + 6;
   }
@@ -1021,8 +1008,41 @@ static void pdf_open_objstm(pdf_doc* doc, pdf_obj o)
     pdf_add_obj(doc, prev_num, 0, u + first + prev_off, un - first - prev_off, 1);
 }
 
+static size_t pdf_slot(const pdf_doc* doc, uint32_t num)
+{
+  return (size_t) (num * 2654435761u) & (doc->map_n - 1);
+}
+
+// the index (num -> last definition) once all objects are known; without memory for it pdf_get scans
+static void pdf_build_map(pdf_doc* doc)
+{
+  size_t m = 64;
+  while (m < (size_t) doc->n_obj * 2)
+    m <<= 1;
+  free(doc->map);
+  doc->map = (int*) malloc(m * sizeof(int));
+  doc->map_n = doc->map ? m : 0;
+  if (doc->map == NULL)
+    return;
+  memset(doc->map, 0xFF, m * sizeof(int));  // -1: empty
+  for (int i = 0; i < doc->n_obj; i++)
+  {
+    size_t h = pdf_slot(doc, doc->obj[i].num);
+    while (doc->map[h] >= 0 && doc->obj[doc->map[h]].num != doc->obj[i].num)
+      h = (h + 1) & (m - 1);
+    doc->map[h] = i;  // a later definition replaces an earlier one (incremental updates)
+  }
+}
+
 static const pdf_obj* pdf_get(const pdf_doc* doc, uint32_t num)
 {
+  if (doc->map != NULL)
+  {
+    for (size_t h = pdf_slot(doc, num); doc->map[h] >= 0; h = (h + 1) & (doc->map_n - 1))
+      if (doc->obj[doc->map[h]].num == num)
+        return &doc->obj[doc->map[h]];
+    return NULL;
+  }
   for (int i = doc->n_obj - 1; i >= 0; i--)  // the last definition wins (incremental updates)
     if (doc->obj[i].num == num)
       return &doc->obj[i];
@@ -1056,11 +1076,12 @@ static void pdf_value_text(pdf_doc* doc, const uint8_t* d, size_t n, size_t i, d
   if (pdf_direct_text(doc, d, n, i, out))
     return;
   uint32_t num;
-  if (depth >= 3 || !pdf_ref(d, n, i, &num))
+  if (depth >= 3 || doc->budget == 0 || !pdf_ref(d, n, i, &num))
     return;
   const pdf_obj* o = pdf_get(doc, num);
   if (o == NULL)
     return;
+  size_t had = out->len;
   // the strings of the referenced object are read with its key
   pdf_obj saved = doc->cur;
   int saved_set = doc->cur_set;
@@ -1092,6 +1113,10 @@ static void pdf_value_text(pdf_doc* doc, const uint8_t* d, size_t n, size_t i, d
     }
     else
       pdf_value_text(doc, o->p, o->n, k, out, depth + 1);
+    // a string read through a reference costs the budget like a decoded stream: thousands of references to
+    // one big string must not read it thousands of times
+    size_t got = out->len - had;
+    doc->budget -= got < doc->budget ? got : doc->budget;
   }
   doc->cur = saved;
   doc->cur_set = saved_set;
@@ -1581,6 +1606,7 @@ void docscan_inspect_pdf(const uint8_t* data, size_t size, docscan_result_t* r)
     int n_file = doc->n_obj;
     for (int k = 0; k < n_file; k++)
       pdf_open_objstm(doc, doc->obj[k]);  // a copy: the index grows (realloc) meanwhile
+    pdf_build_map(doc);
     for (int k = 0; k < doc->n_owned; k++)
       names |= pdf_names(doc->owned[k], doc->owned_n[k]);
 
@@ -1610,6 +1636,7 @@ void docscan_inspect_pdf(const uint8_t* data, size_t size, docscan_result_t* r)
 
     for (int k = 0; k < doc->n_owned; k++)
       free(doc->owned[k]);
+    free(doc->map);
     free(doc->obj);
     free(doc);
   }

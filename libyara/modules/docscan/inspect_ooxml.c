@@ -120,6 +120,43 @@ void docscan_add_dde(docscan_result_t* r, const char* s)
     snprintf(r->dde_command, sizeof(r->dde_command), "%s", s);
 }
 
+// length of the tag starting at x (up to its '>'), looked for within 4 KB: a tag is short, and thousands of
+// tags without '>' must not each scan the rest of the part
+static size_t tag_len(const uint8_t* x, size_t n)
+{
+  size_t lim = n < 4096 ? n : 4096;
+  const uint8_t* gt = (const uint8_t*) memchr(x, '>', lim);
+  return gt ? (size_t) (gt - x) : lim;
+}
+
+// A field instruction from a legacy document (RTF \fldinst, .doc field codes, .xls SUPBOOK): white space
+// collapsed and trimmed; one that starts with DDEAUTO / "DDE " goes to dde[] and sets dde_auto, or dde_link
+// when it runs a known command interpreter.
+void docscan_dde_instruction(docscan_result_t* r, const char* raw)
+{
+  char ins[512];
+  size_t k = 0;
+  for (const char* s = raw; *s && k + 1 < sizeof(ins); s++)
+  {
+    char c = (*s == '\t' || *s == '\r' || *s == '\n') ? ' ' : *s;
+    if (c != ' ' || (k > 0 && ins[k - 1] != ' '))
+      ins[k++] = c;
+  }
+  while (k > 0 && ins[k - 1] == ' ') k--;
+  ins[k] = '\0';
+  if (k < 4 || lower((uint8_t) ins[0]) != 'd' || lower((uint8_t) ins[1]) != 'd' || lower((uint8_t) ins[2]) != 'e' ||
+      (lower((uint8_t) ins[3]) != 'a' && ins[3] != ' '))
+    return;
+  docscan_add_dde(r, ins);
+  if (lower((uint8_t) ins[3]) == 'a')
+    r->dde_auto = 1;
+  else if (docscan_contains_ci((const uint8_t*) ins, k, "cmd") ||
+           docscan_contains_ci((const uint8_t*) ins, k, "powershell") ||
+           docscan_contains_ci((const uint8_t*) ins, k, "mshta") ||
+           docscan_contains_ci((const uint8_t*) ins, k, "rundll32"))
+    r->dde_link = 1;
+}
+
 // Word complex fields: the instruction may be split over several
 // <w:instrText> runs ("DDE" + "AUTO c:\..."), a known way to dodge a plain
 // string search. Join the runs of each field (fldChar begin .. separate/end).
@@ -136,8 +173,7 @@ static void record_complex_fields(const uint8_t* xml, size_t n, docscan_result_t
 
     if (n - i > 10 && memcmp(xml + i, "<w:fldChar", 10) == 0)
     {
-      const uint8_t* gt = docscan_memmem(xml + i, n - i, ">", 1);
-      size_t tag = gt ? (size_t) (gt - (xml + i)) : n - i;
+      size_t tag = tag_len(xml + i, n - i);
       int begin = docscan_contains(xml + i, tag, "\"begin\"");
       if (begin)
       {
@@ -159,10 +195,7 @@ static void record_complex_fields(const uint8_t* xml, size_t n, docscan_result_t
     }
     else if (open && n - i > 12 && memcmp(xml + i, "<w:instrText", 12) == 0)
     {
-      const uint8_t* gt = docscan_memmem(xml + i, n - i, ">", 1);
-      if (gt == NULL)
-        break;
-      size_t c = (size_t) (gt - xml) + 1;
+      size_t c = i + tag_len(xml + i, n - i) + 1;
       while (c < n && xml[c] != '<' && il + 1 < sizeof(instr))
         instr[il++] = (char) xml[c++];
       i = c - 1;
@@ -173,16 +206,12 @@ static void record_complex_fields(const uint8_t* xml, size_t n, docscan_result_t
 // Excel DDE formula: service|'topic'!item  e.g.  cmd|' /c calc'!A0
 static int is_dde_formula(const uint8_t* f, size_t len)
 {
-  for (size_t p = 1; p < len; p++)
-  {
-    if (f[p] != '|')
-      continue;
-    size_t k = p;
-    while (k > 0 && (isalnum(f[k - 1]) || f[k - 1] == '_' || f[k - 1] == '.'))
-      k--;
-    if (k < p && docscan_memmem(f + p, len - p, "!", 1) != NULL)
+  size_t bang = len;  // the last '!': a '|' before it has an item after it
+  while (bang > 0 && f[bang - 1] != '!')
+    bang--;
+  for (size_t p = 1; p + 1 < bang; p++)
+    if (f[p] == '|' && (isalnum(f[p - 1]) || f[p - 1] == '_' || f[p - 1] == '.'))
       return 1;
-  }
   return 0;
 }
 

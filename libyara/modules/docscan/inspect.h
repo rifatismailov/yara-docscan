@@ -227,6 +227,9 @@ void docscan_add_part(docscan_result_t* r, const char* name, const uint8_t* d, s
 // Add a DDE field instruction to r->dde[] (trimmed, deduplicated; the first one is also r->dde_command).
 void docscan_add_dde(docscan_result_t* r, const char* s);
 
+// A field instruction of a legacy document: DDEAUTO / "DDE " -> dde[], dde_auto / dde_link (inspect_ooxml.c).
+void docscan_dde_instruction(docscan_result_t* r, const char* raw);
+
 // Record an ActiveX control id (CLSID "{...}" or "ocx"), deduplicated.
 void docscan_add_activex(docscan_result_t* r, const char* id);
 
