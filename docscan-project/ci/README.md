@@ -37,7 +37,7 @@ Forgejo  prepare: вимкнена ВМ стенда (vm:) → start через 
          WinRM / SSH; srv2019 (sessions:) — менше count RDP-сесій <prefix>01.. → відкрити їх зі стенда from (rds_connect.ps1
          завданням планувальника в інтерактивній сесії; на стенді from — автовхід); ВМ після прогону не вимикаються
          probe: які стенди доступні (недоступний → SKIPPED (host offline), прогін не падає)
- етап 1  win11 (Windows 11):            MSBuild + Go-watcher, 42 зразки, пісочниця, пакет, установка + watcher;
+ етап 1  win11 (Windows 11):            MSBuild + Go-watcher, 74 зразки, пісочниця, пакет, установка + watcher;
                                         пакет → сховок Forgejo (Packages: docscan-builds/<коміт>)
  етап 2  srv2019 (Windows Server 2019): пакет win11, повний набір (третій прохід, ворожі файли, корпус,
          win10 (Windows 10)             шкідливе ПЗ — лише сканування, установка + watcher);
@@ -87,12 +87,12 @@ Forgejo  prepare: вимкнена ВМ стенда (vm:) → start через 
 | `cirun/gitops/`, `cirun/deploy/` | коміт з перевіркою безпеки, `git archive`; реліз на GitHub (`release.go`, `manifest.go`, `version.go`), пакет правил (`rules.go`, критичні — `critical.go`) |
 | `docscan-project/ci/build-test-unix.sh [all\|build\|test]` | збірка і тести на macOS / Linux (cirun кличе `build`, потім `test`) |
 | `docscan-project/ci/check_verdicts.ps1` / `.py` | перевірка документів (Windows без Python / інші ОС) |
-| `docscan-project/ci/expected-verdicts.tsv` | еталон для 42 зразків `test-samples/generated` (оновлювати свідомо: `check_verdicts.py --write`) |
+| `docscan-project/ci/expected-verdicts.tsv` | еталон для 74 зразки `test-samples/generated` (оновлювати свідомо: `check_verdicts.py --write`) |
 | `.forgejo/workflows/pipeline.yml` | workflow конвеєра Forgejo: prepare + probe → етап 1 win11 → етап 2 srv2019 / win10 / ubuntu → етап 3 (реліз) combat-win10 / combat-ubuntu → report + publish |
 | `docscan-project/ci/clean_docscan.ps1` | стенд без DocScan: перед кожним встановленням (install smoke, бойовий тест) і після бойового тесту — служби, програма, дані, винятки Defender, сертифікат вебу. Стенд НІКОЛИ не тримає DocScan між прогонами |
 | `docscan-project/ci/install_smoke.ps1`, `combat_*.ps1`, `check_watcher.py`, `check_corpus.py`, `loadtest/` | установка + watcher на стенді, бойовий тест, перевірка корпусу / шкідливого ПЗ, навантажувальний тест |
 
-Тести в кожному прогоні: **документи** (42 зразки, серед них 7 макросів VBA, 4 регресії хибних тривог / шифрування і 6 zip-архівів: вердикт, лікування,
+Тести в кожному прогоні: **документи** (74 зразки, серед них 7 макросів VBA, 4 регресії хибних тривог / шифрування, 8 zip-архівів і 4 RAR / 7z: вердикт, лікування,
 повторний скан, оригінали не змінені), **пісочниця** (Windows, `confine`), **3-й прохід** (`test-critical/run_tests.py`,
 299 перевірок), **ворожі файли** (35), **корпуси** (~4 000 документів), **шкідливе ПЗ** (949 файлів, лише сканування),
 **фазинг** (ASan + UBSan; Мак — обидва фазери, Windows — фазер розборщиків). Повна таблиця — нижче.
@@ -171,7 +171,7 @@ token_ref:    "keepassxc:CI/Forgejo/api-token"
 
 | Крок | Що | Звідки файли |
 |---|---|---|
-| documents | 42 неактивні зразки: вердикт, лікування, повторний скан (на Windows — через пісочницю) | git (`test-samples/generated`) |
+| documents | 74 неактивних зразки: вердикт, лікування, повторний скан (на Windows — через пісочницю) | git (`test-samples/generated`) |
 | confine | лише Windows: `yara64 --docscan-confine-check` — воркер не може записати, прочитати приватний файл, запустити процес; брокер — job object, без привілеїв. `RESULT: CONFINED` | створює сам |
 | critical | третій прохід, 299 перевірок | створює сам |
 | hostile | 35 ворожих файлів (зламані, гігантські, глибока вкладеність) | з корпусу seeds |
@@ -195,9 +195,9 @@ go run -C docscan-project/ci/cirun . --combat --only windows --fuzz 0
 
 | Крок | Що |
 |---|---|
-| combat-setup | `combat_setup.ps1`: пакет цього коміту → `install.ps1` (оновлення: `C:\Program Files\DocScan`, `C:\ProgramData\DocScan`, служба Windows DocScanWatcher від SYSTEM; watcher стежить за `C:\Users` і тестовою текою `C:\ci\inbox`); тестові файли з **файлового сервера** (`fileserver` у config.yaml): `yara\corpus`, `yara\seeds`, `yara\malware\malware.zip` і `provided.zip` (пароль `infected`, розпаковуються лише в `C:\ci\combat`) + 42 зразки з git; знімок стану |
+| combat-setup | `combat_setup.ps1`: пакет цього коміту → `install.ps1` (оновлення: `C:\Program Files\DocScan`, `C:\ProgramData\DocScan`, служба Windows DocScanWatcher від SYSTEM; watcher стежить за `C:\Users` і тестовою текою `C:\ci\inbox`); тестові файли з **файлового сервера** (`fileserver` у config.yaml): `yara\corpus`, `yara\seeds`, `yara\malware\malware.zip` і `provided.zip` (пароль `infected`, розпаковуються лише в `C:\ci\combat`) + 74 зразки з git; знімок стану |
 | combat-feed | `combat_feed.ps1` (окреме завдання SYSTEM): кладе файли в `C:\ci\inbox` партіями по 50 і чекає, поки watcher упорається; cirun раз на 30 с показує хід |
-| combat | `check_watcher.py`: на кожен файл, який watcher має сканувати (за його списками розширень), є запис без `ERROR`; 42 зразки — вердикт, лікування і вердикт після лікування за еталоном; реальні зразки замовника — HIGH; шкідливе ПЗ — кожен шлях `expected.txt`, який watcher сканує, виявлений (решта — список «не сканується через розширення»); корпус — вердикт політики = прямому скану (крок corpus). Звіт — `combat-report.txt`, записи — `combat-records.json`, лог watcher-а — `combat-watcher.log` |
+| combat | `check_watcher.py`: на кожен файл, який watcher має сканувати (за його списками розширень), є запис без `ERROR`; 74 зразки — вердикт, лікування і вердикт після лікування за еталоном; реальні зразки замовника — HIGH; шкідливе ПЗ — кожен шлях `expected.txt`, який watcher сканує, виявлений (решта — список «не сканується через розширення»); корпус — вердикт політики = прямому скану (крок corpus). Звіт — `combat-report.txt`, записи — `combat-records.json`, лог watcher-а — `combat-watcher.log` |
 | combat-cleanup | `combat_cleanup.ps1` (завжди): тестові файли, розпаковане шкідливе ПЗ, бекапи й копії макросів, створені тестом, рядки тесту в черзі E5Search. потім DocScan видаляється повністю (`clean_docscan.ps1`) |
 
 **Звірка між платформами.** Вердикти корпусу (`corpus-verdicts.tsv`) кожної платформи порівнюються: рішення

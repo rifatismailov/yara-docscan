@@ -104,6 +104,165 @@ static void scan_objdata(const uint8_t* d, size_t n, docscan_result_t* r)
   }
 }
 
+// ---- DDE fields: {\field{\*\fldinst DDEAUTO c:\\windows\\system32\\cmd.exe "/k ..."}{\fldrslt ...}} ----
+// The instruction text is read the way Word reads it, so the usual tricks to dodge a plain string search
+// do not hide it: the text split over groups ({DDE}{AUTO}), formatting control words between the letters
+// (\insrsid1234), \'xx hex escapes, \uN Unicode, line breaks (ignored by RTF). Nested destinations
+// ({\*\datafield ...}) are skipped. Each instruction that starts with DDE goes to r->dde[].
+
+static int rtf_alpha(uint8_t c)
+{
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+// the end of the group whose content starts at d[i] (index after its '}'), skipping escapes
+static size_t rtf_group_end(const uint8_t* d, size_t n, size_t i)
+{
+  int depth = 1;
+  for (; i < n; i++)
+  {
+    if (d[i] == '\\' && i + 1 < n)
+      i++;
+    else if (d[i] == '{')
+      depth++;
+    else if (d[i] == '}' && --depth == 0)
+      return i + 1;
+  }
+  return n;
+}
+
+static void rtf_put(char* out, size_t* k, size_t sz, uint32_t c)
+{
+  if (c == '\r' || c == '\n' || c == 0)
+    return;
+  if (c < 0x20)
+    c = ' ';
+  if (c > 0x7F)
+    c = '?';  // the instruction keywords and commands of interest are ASCII
+  if (*k + 1 < sz)
+    out[(*k)++] = (char) c;
+}
+
+// the text of the field instruction group whose content starts at d[i]
+static void rtf_fldinst_text(const uint8_t* d, size_t n, size_t i, char* out, size_t sz)
+{
+  size_t k = 0;
+  size_t end = rtf_group_end(d, n, i);
+  int skip_fallback = 0;  // after \uN: the next character is the ANSI fallback of that character
+  while (i < end)
+  {
+    uint8_t c = d[i];
+    if (c == '{')
+    {
+      size_t j = i + 1;
+      while (j < end && (d[j] == ' ' || d[j] == '\r' || d[j] == '\n')) j++;
+      if (j + 1 < end && d[j] == '\\' && d[j + 1] == '*')
+      {
+        i = rtf_group_end(d, end, j);  // {\*\destination ...}: not instruction text
+        continue;
+      }
+      i++;
+      continue;
+    }
+    if (c == '}')
+    {
+      i++;
+      continue;
+    }
+    if (c != '\\')
+    {
+      if (skip_fallback && c != '\r' && c != '\n')
+        skip_fallback = 0;
+      else
+        rtf_put(out, &k, sz, c);
+      i++;
+      continue;
+    }
+    // control symbol / word
+    if (i + 1 >= end)
+      break;
+    uint8_t e = d[i + 1];
+    if (e == '\\' || e == '{' || e == '}')
+    {
+      if (!skip_fallback)
+        rtf_put(out, &k, sz, e);
+      skip_fallback = 0;
+      i += 2;
+      continue;
+    }
+    if (e == '\'' && i + 3 < end && hexval(d[i + 2]) >= 0 && hexval(d[i + 3]) >= 0)
+    {
+      if (!skip_fallback)
+        rtf_put(out, &k, sz, (uint32_t) (hexval(d[i + 2]) * 16 + hexval(d[i + 3])));
+      skip_fallback = 0;
+      i += 4;
+      continue;
+    }
+    if (!rtf_alpha(e))
+    {
+      if (e == '~')
+        rtf_put(out, &k, sz, ' ');
+      i += 2;  // \* \- \_ ...
+      continue;
+    }
+    size_t w = i + 1;
+    while (w < end && rtf_alpha(d[w])) w++;
+    size_t wl = w - (i + 1);
+    int neg = w < end && d[w] == '-';
+    size_t num = neg ? w + 1 : w;
+    long v = 0;
+    size_t q = num;
+    while (q < end && d[q] >= '0' && d[q] <= '9' && q - num < 9) v = v * 10 + (d[q++] - '0');
+    int has_num = q > num;
+    if (q < end && d[q] == ' ')
+      q++;  // the delimiting space belongs to the control word
+    if (wl == 1 && d[i + 1] == 'u' && has_num)
+    {
+      rtf_put(out, &k, sz, (uint32_t) (neg ? 65536 - v : v));
+      skip_fallback = 1;
+    }
+    else if ((wl == 3 && memcmp(d + i + 1, "tab", 3) == 0) || (wl == 3 && memcmp(d + i + 1, "par", 3) == 0) ||
+             (wl == 4 && memcmp(d + i + 1, "line", 4) == 0))
+      rtf_put(out, &k, sz, ' ');
+    else if (wl == 3 && memcmp(d + i + 1, "bin", 3) == 0 && has_num && v > 0)
+      q += (size_t) v < end - q ? (size_t) v : end - q;  // \binN: N raw bytes
+    i = q;
+  }
+  out[k] = '\0';
+}
+
+static void scan_fields(const uint8_t* d, size_t n, docscan_result_t* r)
+{
+  for (size_t i = 0; i + 8 < n && r->n_dde < DOCSCAN_MAX_DDE; i++)
+  {
+    if (d[i] != '\\' || !docscan_rtf_control_word_at(d, n, i, "fldinst"))
+      continue;
+    size_t p = i + 8;
+    if (p < n && d[p] == ' ')
+      p++;
+    char raw[512], ins[512];
+    rtf_fldinst_text(d, n, p, raw, sizeof(raw));
+    // spaces collapsed, trimmed
+    size_t k = 0;
+    for (const char* s = raw; *s && k + 1 < sizeof(ins); s++)
+      if (*s != ' ' || (k > 0 && ins[k - 1] != ' '))
+        ins[k++] = *s;
+    while (k > 0 && ins[k - 1] == ' ') k--;
+    ins[k] = '\0';
+    if ((ins[0] | 32) != 'd' || (ins[1] | 32) != 'd' || (ins[2] | 32) != 'e' ||
+        ((ins[3] | 32) != 'a' && ins[3] != ' '))
+      continue;
+    docscan_add_dde(r, ins);
+    if ((ins[3] | 32) == 'a')
+      r->dde_auto = 1;
+    else if (docscan_contains_ci((const uint8_t*) ins, k, "cmd") ||
+             docscan_contains_ci((const uint8_t*) ins, k, "powershell") ||
+             docscan_contains_ci((const uint8_t*) ins, k, "mshta") ||
+             docscan_contains_ci((const uint8_t*) ins, k, "rundll32"))
+      r->dde_link = 1;
+  }
+}
+
 void docscan_inspect_rtf(const uint8_t* data, size_t size, docscan_result_t* r)
 {
   // \objupdate — forces the embedded OLE object to update (fetch/run) on open.
@@ -120,6 +279,8 @@ void docscan_inspect_rtf(const uint8_t* data, size_t size, docscan_result_t* r)
 
   // Equation Editor 3.0 object: declared class, or the class name hex-encoded
   // in \objdata ("Equation" = 4571756174696f6e) when \objclass is left out.
+  scan_fields(data, size, r);
+
   int eq_before = r->equation_objects;
   scan_objdata(data, size, r);
   if (r->equation_objects == eq_before &&

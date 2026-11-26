@@ -34,6 +34,18 @@ typedef enum
 
   // "%PDF" — Portable Document Format:  .pdf
   DOCSCAN_TYPE_PDF,
+
+  // GUID {7B5C52E4-D88C-4DA7-AEB1-5378D02996D3} — OneNote section:  .one
+  DOCSCAN_TYPE_ONENOTE,
+
+  // "CD001" at 0x8001 (volume descriptor of sector 16) — ISO 9660 disk image:  .iso (often .img)
+  DOCSCAN_TYPE_ISO,
+
+  // "Rar!" 1A 07 00 (RAR 1.5-4.x) / "Rar!" 1A 07 01 00 (RAR 5):  .rar
+  DOCSCAN_TYPE_RAR,
+
+  // "7z" BC AF 27 1C — 7-Zip:  .7z
+  DOCSCAN_TYPE_7Z,
 } docscan_type_t;
 
 // Returns the detected type, or DOCSCAN_TYPE_UNKNOWN. Safe on short/NULL buffers.

@@ -30,6 +30,10 @@ begin_declarations
   declare_integer("is_rtf");    // rtf
   declare_integer("is_pdf");    // pdf
   declare_integer("is_lnk");    // lnk (Windows shortcut)
+  declare_integer("is_onenote");  // one (OneNote section)
+  declare_integer("is_iso");      // iso / img (ISO 9660 disk image): an archive (is_archive = 1)
+  declare_integer("is_rar");      // rar (RAR 4 / RAR 5): an archive (is_archive = 1)
+  declare_integer("is_7z");       // 7z (7-Zip): an archive (is_archive = 1)
 
   // --- RTF findings ---
   declare_integer("rtf_objupdate");        // HIGH
@@ -41,6 +45,9 @@ begin_declarations
   declare_integer("pdf_js");               // MEDIUM
   declare_integer("pdf_openaction");       // MEDIUM
   declare_integer("pdf_embedded");         // MEDIUM
+  declare_integer("pdf_js_scripts");       // fact: JavaScript pieces decoded (parts "pdf:js[N]")
+  declare_integer("pdf_embedded_files");   // fact: embedded files decoded (parts "pdf:embedded[N]!name")
+  declare_integer("pdf_encrypted");        // fact: 1 - decrypted (empty user password), 2 - needs a password
 
   // --- OOXML findings ---
   declare_integer("remote_template");      // HIGH
@@ -62,12 +69,19 @@ begin_declarations
   declare_integer("lnk_url_args");         // HIGH
   declare_integer("lnk_obfuscated");       // HIGH
 
+  // --- OneNote facts ---
+  declare_integer("onenote_files");        // fact: embedded files (parts "one:file[N]!<kind>")
+  declare_integer("onenote_executable");   // fact: of them program / shortcut / HTML-HTA / script
+  declare_string("onenote_names");         // file names found in the section, "a.hta; b.png"
+
   // --- evidence strings ---
   declare_string("template_url");
   declare_string("dde_command");
   declare_string("vba_evidence");
   declare_string("lnk_target");
   declare_string("lnk_args");
+  declare_string("pdf_launch_target");     // PDF /Launch: program and parameters
+  declare_string("pdf_uris");              // PDF /URI links, one per line
   declare_string("vba_code");  // full decompressed VBA (for Layer-2 rescan)
   // The same code as statements for the policy: YARA's "matches" only tries match
   // starts in the first YR_RE_SCAN_LIMIT (4 KB) of a string, so a keyword deep in a
@@ -114,7 +128,9 @@ begin_declarations
   declare_string_array("altchunks");    // altChunk (aFChunk) relationship targets
   declare_integer("number_of_altchunks");
   declare_integer("xlm_macrosheets");   // Excel 4.0 (XLM) macro sheets
+  declare_string("xlm_formulas");       // .xls macro sheets decoded to text (auto-run names, formulas)
   declare_integer("encrypted");         // password-encrypted Office document (content not inspectable)
+  declare_integer("decrypted");         // ... but opened with Excel's default password (content inspected)
 
   // --- a plain ZIP archive (not Office / OpenDocument): first-level entries; the documents inside are
   //     inspected and their facts are merged into this result ---
@@ -235,6 +251,10 @@ int module_load(
   yr_set_integer(0, module_object, "is_rtf");
   yr_set_integer(0, module_object, "is_pdf");
   yr_set_integer(0, module_object, "is_lnk");
+  yr_set_integer(0, module_object, "is_onenote");
+  yr_set_integer(0, module_object, "is_iso");
+  yr_set_integer(0, module_object, "is_rar");
+  yr_set_integer(0, module_object, "is_7z");
 
   foreach_memory_block(context->iterator, block)
   {
@@ -268,6 +288,22 @@ int module_load(
       yr_set_integer(1, module_object, "is_lnk");
       docscan_inspect_lnk(data, block->size, r);
       break;
+    case DOCSCAN_TYPE_ONENOTE:
+      yr_set_integer(1, module_object, "is_onenote");
+      docscan_inspect_onenote(data, block->size, r);
+      break;
+    case DOCSCAN_TYPE_ISO:
+      yr_set_integer(1, module_object, "is_iso");
+      docscan_inspect_iso(data, block->size, r);
+      break;
+    case DOCSCAN_TYPE_RAR:
+      yr_set_integer(1, module_object, "is_rar");
+      docscan_inspect_rar7z(data, block->size, r);
+      break;
+    case DOCSCAN_TYPE_7Z:
+      yr_set_integer(1, module_object, "is_7z");
+      docscan_inspect_rar7z(data, block->size, r);
+      break;
     default:
       break;
     }
@@ -284,6 +320,9 @@ int module_load(
   yr_set_integer(r->pdf_js, module_object, "pdf_js");
   yr_set_integer(r->pdf_openaction, module_object, "pdf_openaction");
   yr_set_integer(r->pdf_embedded, module_object, "pdf_embedded");
+  yr_set_integer(r->pdf_js_scripts, module_object, "pdf_js_scripts");
+  yr_set_integer(r->pdf_embedded_files, module_object, "pdf_embedded_files");
+  yr_set_integer(r->pdf_encrypted, module_object, "pdf_encrypted");
 
   yr_set_integer(r->remote_template, module_object, "remote_template");
   yr_set_integer(r->protocol_handler, module_object, "protocol_handler");
@@ -303,12 +342,17 @@ int module_load(
   yr_set_integer(r->lnk_lolbin, module_object, "lnk_lolbin");
   yr_set_integer(r->lnk_url_args, module_object, "lnk_url_args");
   yr_set_integer(r->lnk_obfuscated, module_object, "lnk_obfuscated");
+  yr_set_integer(r->onenote_files, module_object, "onenote_files");
+  yr_set_integer(r->onenote_executable, module_object, "onenote_executable");
+  yr_set_string(r->onenote_names, module_object, "onenote_names");
 
   yr_set_string(r->template_url, module_object, "template_url");
   yr_set_string(r->dde_command, module_object, "dde_command");
   yr_set_string(r->vba_evidence, module_object, "vba_evidence");
   yr_set_string(r->lnk_target, module_object, "lnk_target");
   yr_set_string(r->lnk_args, module_object, "lnk_args");
+  yr_set_string(r->pdf_launch_target, module_object, "pdf_launch_target");
+  yr_set_string(r->pdf_uris, module_object, "pdf_uris");
 
   if (r->vba_code != NULL)
   {
@@ -367,7 +411,15 @@ int module_load(
     yr_set_string(r->altchunks[i], module_object, "altchunks[%i]", i);
   yr_set_integer(r->n_altchunks, module_object, "number_of_altchunks");
   yr_set_integer(r->xlm_macrosheets, module_object, "xlm_macrosheets");
+  if (r->xlm_text != NULL)
+  {
+    yr_set_sized_string(r->xlm_text, r->xlm_len, module_object, "xlm_formulas");
+    free(r->xlm_text);
+  }
+  else
+    yr_set_string("", module_object, "xlm_formulas");
   yr_set_integer(r->encrypted, module_object, "encrypted");
+  yr_set_integer(r->decrypted, module_object, "decrypted");
 
   yr_set_integer(r->is_archive, module_object, "is_archive");
   for (int i = 0; i < r->n_archive_entries; i++)

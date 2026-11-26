@@ -186,7 +186,7 @@ func (w *Watcher) applyLists(r *Record, path, sha string, wk *worker) bool {
 	f := orglists.File{Path: path, SHA256: sha}
 	if f.IsLnk() && orglists.NeedsTarget(white, black) {
 		f.Target = func() string { // ціль ярлика знає модуль docscan: скан БЕЗ лікування
-			so := w.invokeScan(path, false, false, false, wk.macroTmp, wk.critTmp)
+			so := w.invokeScan(path, false, false, false, wk)
 			if so.ds != nil {
 				return so.ds.Evidence.LnkTarget
 			}

@@ -287,8 +287,9 @@ docscan-watcher.exe -WatchPath C:\Users
    - для архіву під чужим ім'ям (ZIP, названий `.exe`) yara64 упізнає архів за вмістом; збіг на файлі всередині —
      `MEDIUM`, лише повідомлення;
    - не вдалось просканувати — `ERROR`.
-8. **Макроси:** код VBA документа зберігається в `macros\` (нижче, «Файли»). Якщо задано `-MacroUpload`, він відправляється
-   ще й на колектор.
+8. **Об'єкти:** код VBA документа і звіт про його активний вміст (JS і `/Launch` у PDF, ярлик, DDE, формули XLM,
+   зовнішні посилання, вбудовані об'єкти) зберігаються в `macros\` (нижче, «Файли»). Якщо задано `-MacroUpload`, код VBA
+   відправляється ще й на колектор; звіт про об'єкти лишається на ПК.
 9. **Третій прохід:** знайдене дописується в чергу `critical\critical.json`.
 10. **Запис** у `docscan-results.json`. Однаковий результат того самого файлу вдруге не пишеться, крім `HIGH`.
 
@@ -318,6 +319,7 @@ docscan-watcher.exe -WatchPath C:\Users
 yara64.exe -w --docscan-json
     [--docscan-disarm --docscan-backup-dir=C:\ProgramData\DocScan\quarantine]   повний режим, документ або .zip
     [--docscan-extract=C:\ProgramData\DocScan\macros\extract-<N>.tmp]           документ або .zip
+    [--docscan-objects=C:\ProgramData\DocScan\macros\objects-<N>.tmp]           документ або .zip
     [--critical-rules=C:\Program Files\DocScan\rules\critical
      --critical-out=C:\ProgramData\DocScan\critical\critical-<N>.part]          документ, третій прохід
     -C C:\ProgramData\DocScan\results\rules.yarc
@@ -370,7 +372,7 @@ yara64.exe -w --docscan-json
 | `results\probe.txt`, `probe-critical.json` | тимчасові файли перевірки правил на старті, одразу видаляються | — |
 | `results\retry.json` | пише і читає: файли, що чекають знешкодження | — |
 | `quarantine\*.docscan-bak` | пише (сам і через yara64) | веб: повернути або видалити |
-| `macros\` | **пише** код VBA (зберігається 90 днів, до 500 МБ: `-MacroKeepDays`, `-MacroMaxMB`); `sent.txt` — що вже на колекторі; `extract-<N>.tmp` | читає веб (сторінка «Макроси») |
+| `macros\` | **пише** код VBA `<sha256>.vba.txt` і звіт про об'єкти `<sha256>.objects.txt` (разом зберігаються 90 днів, до 500 МБ: `-MacroKeepDays`, `-MacroMaxMB`); `sent.txt` — які коди VBA вже на колекторі; `extract-<N>.tmp`, `objects-<N>.tmp` | читає веб (сторінка «Об'єкти») |
 | `critical\critical.json` | **дописує** чергу третього проходу; `critical-<N>.part` — тимчасові | окрема програма відправки в E5Search |
 | `settings.json` | **читає**, перевіряє зміну раз на 5 с: режим, пауза чорного списку, режим флешок — одразу; теки й кількість сканувань — лише при старті | пишуть веб та `install.ps1` |
 | `lists\whitelist.json`, `blacklist.json` | **читає**, перечитує при зміні; зламаний файл не береться, лишається попередній | пише DocScanUpdater або `install.ps1` |
@@ -438,8 +440,8 @@ yara64.exe -w --docscan-json
 |---|---|---|---|
 | `DS_REMOTE_TEMPLATE` | external `attachedTemplate` на http(s)/ftp/UNC/`file://host` (не `file:///C:`) | HIGH | `remote_template` |
 | `DS_PROTOCOL_HANDLER` | external target `ms-msdt:`, `search-ms:`, `search:`, `ms-officecmd:`, `mhtml:`, `ms-word:`… | HIGH | `protocol_handler` |
-| `DS_DDE_AUTO` | `dde[]` починається з `DDEAUTO` | HIGH | `dde` |
-| `DS_DDE_LINK` | `DDE ` (не AUTO): поле Word, формула Excel `cmd\|'…'!A0`, Excel `ddeLink` — і в ній cmd/powershell/mshta/rundll32/regsvr32/msiexec/certutil/bitsadmin/wscript/cscript | HIGH | `dde` |
+| `DS_DDE_AUTO` | `dde[]` починається з `DDEAUTO` (поля DOCX/XLSX, RTF, .doc; DDE-зв'язки .xls) | HIGH | `dde` (RTF, .doc/.xls — карантин) |
+| `DS_DDE_LINK` | `DDE ` (не AUTO): поле Word, формула Excel `cmd\|'…'!A0`, Excel `ddeLink` — і в ній cmd/powershell/mshta/rundll32/regsvr32/msiexec/certutil/bitsadmin/wscript/cscript | HIGH | `dde` (RTF, .doc/.xls — карантин) |
 | `DS_EMBEDDED_PE` / `DS_EMBEDDED_LNK` | `embedded[].is_pe` / `.is_lnk` | HIGH | `embedded` |
 | `DS_EXTERNAL_OLE` / `DS_EXTERNAL_FRAME` | external `oleObject` на **віддалену** ціль (http/ftp/webdav, `\\сервер`, `file://сервер`; локальний файл — ні, напр. дані діаграми) (не Follina) / `frame` | MEDIUM | — |
 | `DS_MACRO_PRESENT` | є VBA з кодом (`vba_procedures > 0`); проєкт лише з порожніми модулями аркушів — не знахідка | **INFO** | — |
@@ -1303,7 +1305,7 @@ docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\Do
 | **Оновлення** `/updates` | `update\updater.json`, `results\docscan-updates.json` | `updater.json` (спершу перевіряє `docscan-updater -CheckConfig`; попередній → `updater.json.bak`); «Перевірити зараз» → файл `update\check-now` |
 | **Дозволені й заблоковані** `/exceptions` | `lists\*.json`, `settings.json` (показ паузи) | розділи «Дозволені» (білий список) і «Заблоковані» (чорний): записи ПК → `lists\whitelist.local.json`, `blacklist.local.json`; записи організації — лише перегляд |
 | **Карантин** `/quarantine` | `quarantine\*.docscan-bak`, записи | повернути файл на місце (з виключенням `whitelist.local.json`) або видалити назавжди |
-| **Макроси** `/macros`, `/macro` | `macros\` (код VBA) | — |
+| **Об'єкти** `/objects`, `/object` | `macros\` (код VBA і звіти про об'єкти) | — |
 | **Сканування** `/scan`, `/scan/browse` | `scan\status.json`, `history.json`, диски, імена файлів у провіднику «теки →» (вміст не відкриває; нічого не позначено — уся відкрита тека; ручного вводу шляху немає) | `scan\request-<id>.json`, `cancel-<id>`, `settings.json` (режим флешок) |
 | **Пароль**, вхід, вихід | `web\auth.json` | `web\auth.json`; видаляє `initial-password.txt` після першої зміни пароля |
 
@@ -1322,7 +1324,7 @@ docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\Do
 | `paths.go` | усі файли й теки, з якими працює веб |
 | `files.go` | читання / атомарний запис / копія / sha256 / `.websha`, журнал `web.log` |
 | `records.go` | записи `docscan-results.json`: читання з кінця, фільтр, запис за посиланням |
-| `status.go`, `detections.go`, `document.go` | «Стан»; «Виявлення», «Запис», «Журнали»; що знайдено в документі, «Макроси» |
+| `status.go`, `detections.go`, `document.go` | «Стан»; «Виявлення», «Запис», «Журнали»; що знайдено в документі, «Об'єкти» |
 | `scan.go`, `browse.go` | «Сканування»; провідник «теки →» |
 | `mode.go`, `lists.go`, `quarantine.go`, `updates.go` | «Режим» і пауза; «Дозволені й заблоковані»; «Карантин»; «Оновлення» |
 | `cert.go`, `svc_*.go`, `winuser_*.go` | сертифікат HTTPS; стан служб; хто з користувачів Windows відкрив веб |
@@ -1552,8 +1554,14 @@ watcher → C:\ProgramData\DocScan\results\docscan-results.json (JSON Lines)
 перевірка раз на годину. `-MacroUpload <url>` — копія POST-ом на сервер-колектор (`install.ps1` / `DocScan-Install.ps1
 -MacroUpload <url>`; без нього код лишається лише на ПК); надіслані файли записуються в `macros\sent.txt` (sha256 по рядку), невдале
 надсилання повторюється щогодини. Тека входить у винятки Defender (інакше він видаляв би тексти шкідливих макросів).
+Поруч watcher кладе **звіт про об'єкти** `<sha256 документа>.objects.txt` (yara64 `--docscan-objects`; лише коли в документі
+щось є): рядки заголовка `# ...` (ПК, шлях, sha256, знахідки, час), далі розділи `### <вид>: <назва>` і вміст — `pdf-js`
+(розкодований JavaScript), `pdf-launch` (програма й параметри), `pdf-uri` (посилання `/URI`, лише показ), `pdf-embedded` (ім'я, розмір, чи це програма MZ), `lnk`
+(ціль, аргументи), `dde` (інструкція поля), `xlm` (формули аркушів макросів XLSX/XLSM), `external` (зовнішні посилання),
+`package`, `embedded`, `activex`, `equation`, `altchunk`, `archive`, `encrypted` (чим відкрито або що не прочитано), `onenote` (файл, вбудований в OneNote: номер, розмір, вид; текст скриптів і HTML — перші 64 КБ; окремий розділ — імена файлів секції). Рядок вмісту, що починається з `###`, yara64 пише з
+пробілом попереду. Код VBA в цей звіт не повторюється. Зберігання — разом із кодом VBA; на колектор звіт не відправляється.
 Розбір документа: `docscan.{ftype, findings[], findings_text[], verdict, evidence.{template_url, dde_command,
-vba_evidence, lnk_target, lnk_args}, yara_matches[], yara_file_matches[], yara_doc_matches[], yara_info_matches[],
+vba_evidence, lnk_target, lnk_args, pdf_launch_target}, yara_matches[], yara_file_matches[], yara_doc_matches[], yara_info_matches[],
 yara_descriptions[{rule, description}], details[]}`. В індексі все це — під `data.`.
 
 > **Імена правил — тільки значення, ніколи ключі.** Індексатор створює окреме поле на кожен ключ
@@ -1659,8 +1667,10 @@ libyara/modules/docscan/          МОДУЛЬ (C) — розбір докуме
   oleobj.c         об'єкти в CFB: OLE Package, Equation, ActiveX, XLM у .xls; частини для 2-го скану
   inspect_ole.c    .doc/.xls/.ppt (весь файл — CFB)
   inspect_rtf.c    RTF: \objupdate, \objdata → OLE1 (Equation, Package)
-  inspect_pdf.c    PDF: /Launch, JavaScript, /OpenAction, вкладення
+  inspect_pdf.c    PDF: /Launch, JavaScript, /OpenAction, вкладення; розкодування потоків і потоків об'єктів
   lnk.c            ярлики Windows (MS-SHLLINK): ціль, аргументи, UTF-16 → UTF-8
+  inspect_rar7z.c  RAR (4, 5) і 7z через вендорену libarchive: перелік, документи, решта на 2-й скан; межі проти бомб
+  vendor/          СТОРОННІЙ код, не наш і не правити (крім позначених рядків) — див. «Сторонній код у модулі»
   disarm.c         ЛІКУВАННЯ (викликається тільки з CLI, не з модуля)
   text.c           ТРЕТІЙ ПРОХІД: повний текст + метадані документа (docx/xlsx/pptx, odt/ods/odp, doc/xls/ppt, rtf, txt/csv)
   critical.c       ТРЕТІЙ ПРОХІД: копія для пошуку, SHA-256, ділення на фрагменти, JSON для черги E5Search
@@ -1692,7 +1702,7 @@ docscan-project/
   test-range/                генератори тестових зразків, run_tests.ps1
   test-critical/             тести третього проходу (Python): run_tests.py, корпус, «компот», ворожі файли,
                              синтетичний набір і якість критичних правил
-  test-samples/generated/    42 тестові зразки (у git); provided/ — реальні, НЕ в git
+  test-samples/generated/    74 тестових зразків (у git); provided/ — реальні, НЕ в git
   fuzz/                      libFuzzer-харнеси, корпус, регресії (build.sh — Мак/Linux, build_windows.ps1 — Windows)
   ci/                        CI одною кнопкою: cirun (Go), build-test-unix.sh, check_verdicts.*, expected-verdicts.tsv,
                              check_watcher.py + combat_*.ps1 (бойовий тест), install_smoke.ps1, loadtest/
@@ -1826,9 +1836,9 @@ UTF-8 (`put_utf8`, `cpy_utf16` у lnk.c; `WideCharToMultiByte` у yara.c), що�
  4b. воркер (main → docscan_worker_init): правила, docscan_worker_warmup(), docscan_worker_lockdown(файл):
        файл відкрито й відображено в пам'ять → SeImpersonate прибрано → untrusted → RevertToSelf
  5–11 як вище, але у воркері: scan_file → yr_scanner_scan_mem по відображенню
- 12. воркер: do_disarm → docscan_disarm_plan (у пам'яті) → запис 'D'; --docscan-extract → запис 'X';
+ 12. воркер: do_disarm → docscan_disarm_plan (у пам'яті) → запис 'D'; --docscan-extract → запис 'X'; --docscan-objects → 'O';
        critical_process → запис 'C'; JSON — у stdout
- 12a. брокер: pump-потоки передають stdout/stderr вотчеру; apply_records: 'X' → файл, 'C' → черга,
+ 12a. брокер: pump-потоки передають stdout/stderr вотчеру; apply_records: 'X' → файл, 'O' → файл, 'C' → черга,
        'D' → перевірка, що файл не змінився (file_stamp) → docscan_disarm_apply → рядок docscan-disarm:
 ```
 
@@ -1869,7 +1879,7 @@ ZIP-архів (`is_archive`, `archive_entries[]`, `archive_docs[]`, `zip_unread
 
 | Функція | Вхід → вихід | Що робить |
 |---|---|---|
-| `docscan_detect_magic(data, size)` | буфер → `docscan_type_t` | Перші байти: `PK` OOXML, `D0 CF 11 E0` OLE, `{\rt` RTF, `4C 00 00 00` LNK, `%PDF` PDF. |
+| `docscan_detect_magic(data, size)` | буфер → `docscan_type_t` | Перші байти: `PK` OOXML, `D0 CF 11 E0` OLE, `{\rt` RTF, `4C 00 00 00` LNK, `%PDF` PDF, GUID `{7B5C52E4-D88C-4DA7-AEB1-5378D02996D3}` OneNote, `CD001` на 0x8001 ISO 9660, `Rar!` 1A 07 RAR, `7z` BC AF 27 1C 7z. |
 | `docscan_memmem(hay, len, needle, nlen)` | → вказівник на збіг або `NULL` | Пошук байтів (у MSVC немає `memmem`). |
 | `docscan_contains(hay, len, token)` | → 0/1 | Є рядок `token` у буфері (з регістром). |
 | `docscan_contains_ci(...)` | → 0/1 | Те саме без урахування регістру. |
@@ -1908,10 +1918,44 @@ ZIP-архів (`is_archive`, `archive_entries[]`, `archive_docs[]`, `zip_unread
 | інші `/embeddings/*`, частини altChunk (`is_altchunk_part`) | → 2-й скан |
 
 **Не Office.** Якщо на верхньому рівні немає `[Content_Types].xml` / `mimetype` — це звичайний ZIP-архів:
-`inspect_archive` (записи першого рівня → `archive_entries[]`, `archive_encrypted`; документи всередині, відібрані
-`archive_doc_name`, розбираються тими самими інспекторами з `archive_depth = 1` → `archive_docs[]` і частина
-`archive:<ім'я>`; без рекурсії, ліміти `DOCSCAN_MAX_ARCHIVE_DOCS` / `DOCSCAN_ARCHIVE_BUDGET`). ZIP, який miniz не
+`inspect_archive` (записи → `archive_entries[]` зі шляхом усередині, напр. `documents.zip/a.lnk`, `archive_encrypted`;
+спершу документи, відібрані `archive_doc_name`, — `archive_document`: ті самі інспектори з `archive_depth = 1` →
+`archive_docs[]`; потім решта — `archive_other`: звичайний ZIP усередині відкривається рекурсивно (до
+`DOCSCAN_ARCHIVE_LEVELS` = 3 рівнів, бюджет спільний), інше → частина `archive:<шлях>`; ліміти
+`DOCSCAN_MAX_ARCHIVE_DOCS` / `DOCSCAN_ARCHIVE_BUDGET`). **Образ ISO 9660** (`.iso`, часто `.img`; тип за `CD001` на
+0x8001) — `docscan_inspect_iso`: дескриптор тому (Joliet з UTF-16-іменами, якщо є), обхід каталогів (до 1024 каталогів
+і 4096 файлів, без повторних заходів), файли — як записи архіву (`archive_list` / `archive_document` /
+`archive_other`); `is_iso = 1`, `is_archive = 1`, `ftype` `iso`, лікування — карантин образу. **RAR (1.5–4.x, 5) і 7z**
+(тип за `Rar!` 1A 07 00 / 01 00 і `7z` BC AF 27 1C) — `inspect_rar7z.c` через вендорену **libarchive 3.8.11** (див.
+«Сторонній код у модулі» нижче): ті самі `archive_list` / `archive_document` / `archive_other`, два проходи по пам'яті
+(спершу документи, потім решта — libarchive читає архів лише по черзі); RAR / 7z / ZIP усередині будь-якого з архівів (і в
+ISO) відкривається до тих самих 3 рівнів зі спільним бюджетом. Окрема межа — **робота розпаковування**
+`DOCSCAN_ARCHIVE_WORK` = 512 МБ на весь файл (`archive_work`): у solid-архіві файл досяжний лише через усе, що перед ним, а
+solid RAR розпаковує пропущене навіть при простому переліку (прапорець solid читається з головного заголовка RAR) — бомба
+(гігабайти нулів у кількох КБ) зупиняє читання архіву (`archive_truncated = 1`), а не скан. Імена — UTF-8 (на Mac / Linux
+на час читання потік отримує локаль UTF-8, інакше кириличні імена 7z / RAR5 губляться; Windows — через UTF-16).
+Зашифровані файли: імена є, `archive_encrypted++`; зашифровані заголовки (`rar -hp`, `7z -mhe`): імен немає,
+`archive_encrypted = 1`. Не розпаковуються: 7z BZip2 / Deflate64 / ZSTD, томи RAR після першого (імена — є).
+`is_rar` / `is_7z = 1`, `is_archive = 1`, `ftype` `rar` / `7z`, лікування — карантин архіву. Watcher для `.iso` / `.img` /
+`.rar` / `.7z` вмикає лікування і збереження об'єктів, як для `.zip`. ZIP, який miniz не
 відкриває → `zip_unreadable = 1`, імена — `docscan_zip_central_names` з колбеком `central_name`.
+
+**Сторонній код у модулі** (`libyara/modules/docscan/vendor/`, лише читання архівів, збирається разом з libyara на
+Windows / Mac / Linux і у фазингу — окремих бібліотек і залежностей немає):
+
+| Тека | Що | Версія, ліцензія | Що взято |
+|---|---|---|---|
+| `vendor/libarchive/` | читання RAR 4, RAR 5, 7z з пам'яті | libarchive 3.8.11 (реліз 2025-10-30, підпис Martin Matuska перевірено), BSD-2 (`COPYING`) | 27 файлів .c: ядро читання, `archive_read_open_memory`, формати rar / rar5 / 7zip, PPMd, BLAKE2, CRC-32 |
+| `vendor/xz/` | LZMA / LZMA2 / delta / BCJ для 7z | xz 5.8.4 (підпис Lasse Collin перевірено), liblzma — 0BSD (`COPYING.0BSD`) | лише сирі декодери (18 файлів .c), пласка тека; без кодерів, контейнера .xz, перевірок цілісності, потоків |
+
+Змінено в сторонніх файлах (позначено коментарем `DocScan`): `archive_platform.h` підключає `ds_archive_config.h`
+(замість config.h); `archive_read_support_format_7zip.c` / `archive_util.c` — `"../xz/lzma.h"` замість `<lzma.h>`;
+7zip / rar / rar5 — `"ds_zlib.h"` замість `<zlib.h>` (zlib = miniz модуля: Deflate у 7z, CRC-32); xz `sysdefs.h`
+підключає `ds_xz_config.h`. Наші файли: `ds_archive_config.h` (налаштування для MSVC / Mac / Linux), `ds_zlib.h`,
+`ds_archive_stubs.c` (заглушка `archive_random` — замість `archive_random.c`, що тягнув би BCrypt; тимчасові файли
+libarchive тут не створює), `ds_xz_config.h`. **Оновлення** (CVE у libarchive / xz): нова версія → ті самі файли з її
+`libarchive/` і `src/liblzma/` + наведені вище зміни → збирання і тести (`documents`, фазинг); список файлів — у
+`Makefile.am` і `windows/vs2019/libyara/libyara.vcxproj` (і `fuzz/build_windows.ps1` — теку цілком).
 
 Допоміжні:
 
@@ -1921,7 +1965,7 @@ ZIP-архів (`is_archive`, `archive_entries[]`, `archive_docs[]`, `zip_unread
 | `is_body_xml`, `is_embedded_ole`, `is_altchunk_part` | Класифікація імені частини. |
 | `record_dde(xml, n, r)` | Кожна інструкція `DDE…`/`DDEAUTO…` → `dde[]`; перша → доказ `dde_command`. |
 | `record_complex_fields` | Word розбиває поле на кілька `<w:instrText>`; склеює їх від `fldChar begin` до `end` (ловить «DDE» + «AUTO…» окремо). |
-| `add_dde(r, s)` | Додати інструкцію без дублікатів. |
+| `docscan_add_dde(r, s)` | Додати інструкцію без дублікатів (спільна: OOXML, RTF, OLE). |
 | `is_dde_formula` / `record_excel_formulas` | Формула Excel `cmd|'…'!A0` → `dde[]`. |
 | `record_excel_ddelink` | `<ddeLink ddeService ddeTopic>` → `dde[]`. |
 | `scan_dde` | Усе вище + прапорці `dde_auto` / `dde_link`. |
@@ -1965,9 +2009,12 @@ CFB — «FAT-файлова система» всередині файлу: с�
 | Функція | Що робить |
 |---|---|
 | `docscan_scan_ole_objects(data, size, source, r)` | Обхід потоків з іменами → `on_stream`. `source` — звідки об'єкт (ім'я частини, `"ole"`), йде в імена фактів і частин. |
-| `on_stream(name, data, size, ud)` (static) | За іменем потоку: `\x01Ole10Native` → `docscan_record_package`; `Equation Native` → `equation_objects++` + частина; `CONTENTS`/`Package` → частина; `\x03OCXNAME` → ActiveX `"ocx"`; `Workbook`/`Book` → `scan_biff`. |
+| `on_stream(name, data, size, ud)` (static) | За іменем потоку: `\x01Ole10Native` → `docscan_record_package`; `Equation Native` → `equation_objects++` + частина; `CONTENTS`/`Package` → частина; `\x03OCXNAME` → ActiveX `"ocx"`; `Workbook`/`Book` → `scan_biff`; `WordDocument` → `scan_word_fields`. |
 | `docscan_record_package(d, n, has_size_prefix, source, r)` | Розбирає `Ole10Native`: `[u32 size] u16, label\0, path\0, u32, u32, temp_path\0, u32 data_size, data`. Ім'я (label або остання частина шляху) → `packages[]`; **сам вкладений файл** → частина `<source>!<ім'я>`. Використовується й для RTF (`has_size_prefix = 0`). |
-| `scan_biff(d, n, r)` (static) | Книга Excel 97–2003 (BIFF8): записи `[u16 тип][u16 довжина][дані]`; `BOUNDSHEET` (0x0085) з типом аркуша 1 = макроаркуш Excel 4.0 → `xlm_macrosheets++`. |
+| `scan_biff(d, n, r)` (static) | Книга Excel 97–2003 (BIFF8): записи `[u16 тип][u16 довжина][дані]`; `BOUNDSHEET` (0x0085) з типом аркуша 1 = макроаркуш Excel 4.0 → `xlm_macrosheets++`; `SUPBOOK` (0x01AE), чий віртуальний шлях містить 0x03 (`сервер` 0x03 `тема`, DDE-зв'язок `=cmd\|'/c …'!A0`, як читає oletools msodde) → `dde[]` як `DDE сервер тема`. |
+| `xlm_decode`, `xlm_func`, `xlm_argc`, `xlm_cell` (static) | Формули макроаркушів .xls (BIFF8): `BOUNDSHEET` дає позицію аркуша (стан: прихований / дуже прихований), `NAME` — імена (вбудовані: `Auto_Open`…), кожен `FORMULA` (0x0006) — токени RPN → текст `R1C1: =EXEC("…")` (рядки, числа, оператори, функції з таблиці Ftab, `CMD_<id>` / `FUNC_<id>` для невідомих, посилання R1C1, імена). Невідомий токен — формула закінчується «…». Результат — `xlm_formulas` (до 1 МБ): звіт про об'єкти й політика. |
+| `xls_decrypt`, `xls_password`, `xls_xor` (static) | `.xls`, зашифрований стандартним паролем Excel `VelvetSweatshop` (Excel відкриває його без запиту): `FILEPASS` RC4 1.1 (MD5) або RC4 CryptoAPI 2–4.2 (SHA-1, 40–128 біт); перевірка пароля за верифікатором; тіла записів після `FILEPASS` розшифровуються ключовим потоком за зміщенням у потоці (новий ключ кожні 1024 байти; BOF / FILEPASS / UsrExcl / FileLock / InterfaceHdr / RRDInfo / RRDHead і позиція в `BOUNDSHEET` — відкриті); далі `scan_biff` читає розшифровану книгу, `decrypted = 1`. Інший пароль — як раніше (`encrypted`). |
+| `scan_word_fields(d, n, r)`, `dde_take`, `biff_str` (static) | Word 97–2003: коди полів у тексті `WordDocument` між 0x13 і 0x14/0x15, 8-бітний і UTF-16LE; інструкція, що починається з `DDE`, → `dde[]` (`dde_auto` / `dde_link`). Політика `DS_DDE_AUTO` / `DS_DDE_LINK` читає `dde[]`, тож працює без змін. |
 | `docscan_add_part(r, name, d, n)` | Копія шматка документа в `parts[]` для 2-го скану. Ліміти: 64 частини, 8 МБ на частину, 32 МБ разом (`parts_truncated`). |
 | `docscan_add_activex(r, id)` / `add_activex` | Додати CLSID без дублікатів. |
 | `take_cstr(d, n, &p, out, sz)` (static) | Прочитати рядок до `'\0'` з поточної позиції, зсунути позицію. |
@@ -1977,13 +2024,24 @@ CFB — «FAT-файлова система» всередині файлу: с�
 
 | Функція | Що робить |
 |---|---|
+| `docscan_inspect_onenote(data, size, r)` (у `inspect_ole.c`) | Секція OneNote (`.one`): кожен FileDataStoreObject (guidHeader `{BDE316E7-2665-4511-A4C4-8D4D0B7A9EAC}`, cbLength u64, 12 байт, дані — як onedump / pyOneNote) → частина `one:file[N]!<вид>` (до 64); вид за вмістом (`one_kind`): `program` (MZ), `shortcut`, `html` (`<script`, `<hta:`), `script` (`@echo`, powershell, wscript, CreateObject…) — це `onenote_executable`; `zip`, `pdf`, `office`, `image`, `data`. Рядки UTF-16, схожі на ім'я файлу (`one_names`) → `onenote_names`. Лікування — лише карантин (тип 7). Правило політики для `onenote_executable` додається в застосунку правил. |
+| `ooxml_decrypt`, `agile_decrypt`, `standard_decrypt` (static, `inspect_ole.c`) | Зашифрований OOXML (CFB з `EncryptionInfo` + `EncryptedPackage`) з паролем `VelvetSweatshop`: Agile 4.4 (XML; SHA-1/256/384/512 × spinCount, AES-CBC з IV на кожен сегмент 4096 байтів) або Standard 3.2 / 4.2 (SHA-1 × 50000, AES-ECB). Пароль перевіряється верифікатором; розшифрований пакет розбирається `docscan_inspect_ooxml` як звичайний документ, `decrypted = 1`. |
 | `docscan_inspect_ole(data, size, r)` | `_VBA_PROJECT` → `macro_present`; VBA (`docscan_scan_vba_container`); об'єкти (`docscan_scan_ole_objects(…, "ole", r)`). |
-| `docscan_inspect_rtf(data, size, r)` | `\objupdate` → `rtf_objupdate`; `\objdata/\objlink/\objhtml` → `rtf_embedded_object`; `scan_objdata`; запасний пошук `\objclass Equation` / hex `Equation`. |
+| `docscan_inspect_rtf(data, size, r)` | `\objupdate` → `rtf_objupdate`; `\objdata/\objlink/\objhtml` → `rtf_embedded_object`; `scan_fields`; `scan_objdata`; запасний пошук `\objclass Equation` / hex `Equation`. |
+| `scan_fields`, `rtf_fldinst_text`, `rtf_group_end` (static) | Поля RTF `{\field{\*\fldinst …}}`: текст інструкції так, як його читає Word — групи (`{DDE}{AUTO}`), керівні слова форматування між літерами, `\'xx`, `\uN` (+ запасний символ), `\binN`, пропуск `{\*\…}`-груп; пробіли стиснуті. Інструкція з `DDE` → `dde[]`. |
 | `scan_objdata(d, n, r)` (static) | Після кожного `\objdata` розкодовує hex (пропускає пробіли/переноси) у буфер ≤ 8 МБ → частина `rtf:objdata[N]` + `parse_ole1`. |
 | `parse_ole1(b, n, r)` (static) | Заголовок об'єкта OLE1: версія, формат, ім'я класу, topic, item, розмір native-даних. Клас `Equation…` → `equation_objects`; `Package` → `docscan_record_package`. |
 | `hexval`, `le32` (static) | Hex-символ → число; безпечне u32. |
-| `docscan_inspect_pdf(data, size, r)` | `/Launch`, `/JavaScript`/`/JS` (+ `pdf_has_dangerous_js`), `/OpenAction`/`/AA`, `/EmbeddedFile`. |
-| `pdf_has_dangerous_js(d, n)` (static) | Список небезпечних JS-функцій (`app.launchURL`, `eval(`, …). |
+| `docscan_inspect_pdf(data, size, r)` | `/Launch`, `/JavaScript`/`/JS` (+ `pdf_has_dangerous_js`), `/OpenAction`/`/AA`, `/EmbeddedFile`: імена в сирому файлі й у розкодованих потоках об'єктів; далі об'єкти розкодовуються (нижче). |
+| `pdf_index_file`, `pdf_open_objstm`, `pdf_get` (static) | Індекс об'єктів: `N G obj … endobj` файлу і об'єкти, запаковані в `/Type /ObjStm` (розкодовуються; до 512 потоків); за номером береться останнє визначення (інкрементні оновлення). До 200 000 об'єктів. |
+| `pdf_stream`, `pdf_filters`, `pdf_decode`, `pdf_inflate`, `pdf_ahx`, `pdf_a85` (static) | Дані потоку й фільтри `FlateDecode` (zlib, інакше сирий deflate; пошкоджені дані — що встигло розкодуватись), `ASCIIHexDecode`, `ASCII85Decode`, `LZWDecode` (`pdf_lzw`, EarlyChange 1), `RunLengthDecode` (`pdf_rle`), ланцюжки до 4; інший фільтр — потік не читається. Межі: 16 МБ на потік, 96 МБ на файл. |
+| `pdf_take_js`, `pdf_value_text`, `pdf_lit_string`, `pdf_hex_string`, `pdf_utf16` (static) | Кожне значення `/JS`: рядок `(…)` з екрануванням, `<hex>`, посилання на рядок або потік; UTF-16 з BOM → UTF-8. До 32 скриптів → частини `pdf:js[N]` (другий прохід правилами вендорів) і перевірка `pdf_has_dangerous_js` на розкодованому тексті. |
+| `pdf_take_xfa`, `pdf_xml_text` (static) | XFA-форма: `/XFA` (потік або масив `(ім'я) N 0 R …`) → XML → вміст кожного `<script>` (JavaScript / FormCalc) з розкодованими XML-сутностями → частина `pdf:xfa[N]` і та сама перевірка `pdf_has_dangerous_js`. |
+| `pdf_take_uri` (static) | Посилання `/URI` (рядки, без повторів) → `pdf_uris`, по рядку: лише для звіту про об'єкти, вердикту не дають. |
+| `pdf_setup_crypt`, `pdf_crypt`, `pdf_hash6`, `pdf_stream_encrypted` (static) | Шифрування PDF (стандартний обробник, порожній пароль користувача — такі файли відкриваються без запиту): ключ R2–R4 (MD5 + RC4, алгоритм 2, перевірка проти `/U`) або R5 / R6 (SHA-256, алгоритм 2.B з раундами SHA-384/512, ключ файлу з `/UE`). Рядки й потоки розшифровуються ключем свого об'єкта (RC4, AES-128 «sAlT») або ключем файлу (AES-256) — до фільтрів; потоки об'єктів розшифровуються як потоки, об'єкти в них — ні; `/Encrypt`, XRef і метадані з `/EncryptMetadata false` не шифровані. `pdf_encrypted`: 1 — розшифровано, 2 — потрібен пароль. Криптографія — `crypt.h` (OpenSSL EVP; RC4 — власний; без OpenSSL нічого не розшифровується). |
+| `pdf_take_launch` (static) | `/Launch`: `/F` (рядок, специфікація файлу, `/Win /F`) і `/P` → `pdf_launch_target`. |
+| `pdf_take_filespec`, `pdf_take_embedded` (static) | Специфікації файлів `/EF << /F N 0 R >>` з іменем (`/UF`, `/F`) і потоки `/Type /EmbeddedFile` → частини `pdf:embedded[N]!ім'я` (до 32), `pdf_embedded = 1`. |
+| `pdf_has_dangerous_js(d, n)` (static) | Список небезпечних JS-функцій і ознак (`exportDataObject`, `util.printf`, `getIcon`, `Collab.`, `media.newPlayer`, `unescape(`, `String.fromCharCode`, `.exe`, `cmd.exe`, `powershell`, shellcode…) — у сирому файлі й у кожному розкодованому скрипті. `app.launchURL` (кнопка-посилання) і `eval(` (обчислення форм) — **не** в списку: JS звичайних форм — MEDIUM, не карантин. |
 | `pdf_names(d, n)` (static) | Справжні імена PDF (`/JS`, `/JavaScript`, `/OpenAction`, `/AA`, `/Launch`, `/EmbeddedFile(s)`) з розкодуванням `#xx` (`/J#61vaScript`); пропускає дані потоків (`pdf_stream_at`), рядки `(…)` (`pdf_string_end`) і коментарі `%`. Повертає бітові прапорці. |
 | `pdf_is_delim`, `pdf_is_space` (static) | Класи символів PDF. |
 | `ole_encrypted(data, size)` (static, `inspect_ole.c`) | Шифрування паролем (OOXML `EncryptedPackage`, `.doc` fEncrypted, `.xls` `FILEPASS`, `.ppt` EncryptedSummary) → `encrypted`. |
@@ -2047,7 +2105,7 @@ CFB — «FAT-файлова система» всередині файлу: с�
 | Функція | Що робить |
 |---|---|
 | `docscan_disarm(path, info, out_action, sz)` | = `read_file` → `docscan_disarm_plan` → `docscan_disarm_apply`. Так працюють Мак/Linux, тека й `--docscan-no-sandbox`. |
-| `docscan_disarm_plan(data, len, info, &cured, &cured_len, action, sz)` | **Лише пам'ять, жодного файлу.** Немає дії → `detect-only` (`NONE`). `.doc/.xls`, RTF з вбудованим об'єктом, ZIP, PDF з `quarantine`, LNK з `lnk_bad` → `DELETE` (карантин / видалення). RTF → `cure_rtf_mem`, OOXML → `cure_ooxml_mem` → `REPLACE` + вилікувані байти. Помилка → `FAILED` (`failed:unreadable-part`). |
+| `docscan_disarm_plan(data, len, info, &cured, &cured_len, action, sz)` | **Лише пам'ять, жодного файлу.** Немає дії → `detect-only` (`NONE`). `.doc/.xls`, RTF з вбудованим об'єктом або DDE-полем, ZIP, PDF з `quarantine`, LNK з `lnk_bad` → `DELETE` (карантин / видалення). RTF → `cure_rtf_mem`, OOXML → `cure_ooxml_mem` → `REPLACE` + вилікувані байти. Помилка → `FAILED` (`failed:unreadable-part`). |
 | `docscan_disarm_apply(path, backup_dir, kind, cured, cured_len, plan_action, out, sz)` | **Лише файли, нічого не розбирає.** Спершу **бекап** (не вдався → `failed:backup`, файл не чіпається); `DELETE` → видалення; `REPLACE` → `<file>.docscan-tmp` і підміна оригіналу (`failed:write` / `failed:replace` — файл відкритий в іншій програмі, вотчер повторить). |
 | `docscan_disarm_free(p)` | Звільнити вилікований буфер (виділений у libyara — звільняти там само). |
 | `cure_ooxml_mem(data, len, info, &out, …)` | Перепаковує ZIP у пам'яті без макросу / вкладень / шкідливих зв'язків, правка DDE. Коди: `removed:…`, `stripped:dde`; частина не читається / > 64 МБ → лікування скасовано. |
@@ -2119,7 +2177,7 @@ CFB — «FAT-файлова система» всередині файлу: с�
 | `limited_job()` | обидва | Job object: 1 активний процес, UI-обмеження, `KILL_ON_JOB_CLOSE`. |
 | `drop_privileges()`, `docscan_confine()`, `docscan_confine_report()` | обидва | Видалити всі привілеї токена; job для себе; звіт для `--docscan-confine-check`. |
 | `pump(p)` | брокер | Потік, що копіює stdout / stderr воркера у свої (JSON іде вотчеру як і раніше). |
-| `apply_records(cfg, buf, len, …)` | брокер | Розбирає записи `[тег][довжина LE32][дані]`: `X` → файл `--docscan-extract`; `C` → рядок повідомлення в stdout + рядок у `--critical-out`; `D` → `file_stamp` (змінився → `failed:changed`) → `docscan_disarm_apply` → `docscan-disarm: <шлях> -> <дія>`. |
+| `apply_records(cfg, buf, len, …)` | брокер | Розбирає записи `[тег][довжина LE32][дані]`: `X` → файл `--docscan-extract`; `O` → файл `--docscan-objects`; `C` → рядок повідомлення в stdout + рядок у `--critical-out`; `D` → `file_stamp` (змінився → `failed:changed`) → `docscan_disarm_apply` → `docscan-disarm: <шлях> -> <дія>`. |
 | `docscan_worker_init(arg)` / `docscan_worker_active()` | воркер | Дескриптор каналу результатів з `--docscan-worker=`; чи цей процес — воркер. |
 | `docscan_worker_lockdown(target)` | воркер | Поки головний потік імперсонує: відкрити й відобразити файл; прибрати `SeImpersonate`; `lower_integrity` (untrusted); `RevertToSelf` і перевірка, що імперсонації немає. |
 | `docscan_worker_data(&size, &open_failed)` / `docscan_worker_times(&c, &m)` | воркер | Відображений файл і його дати (для третього проходу). |
@@ -2152,7 +2210,7 @@ watcher ── yara64 --docscan-json [--docscan-disarm ...] файл         ←
                       RevertToSelf → далі доступу немає ні до чого
                       модуль, правила, другий прохід, текст, план лікування — у пам'яті
                       stdout/stderr (JSON) → брокер → watcher;  записи 'X' 'C' 'D' → канал результатів
-               2. записи: 'X' → файл --docscan-extract, 'C' → дописати в --critical-out,
+               2. записи: 'X' → файл --docscan-extract, 'O' → файл --docscan-objects, 'C' → дописати в --critical-out,
                           'D' → docscan_disarm_apply (бекап / заміна / видалення) + рядок docscan-disarm:
 ```
 
@@ -2227,7 +2285,7 @@ cirun, а з іншого модуля Go не дає брати `internal/`). �
 | `ci/install_smoke.ps1` | Крок стенду `install`: пакет цього коміту ставиться як на ПК (`install.ps1`, служба `DocScanWatcher`), кілька зразків у тестову теку — у вотчера мають бути записи з очікуваним вердиктом; потім `uninstall.ps1 -Purge`. |
 | `ci/combat_setup.ps1`, `combat_feed.ps1`, `combat_cleanup.ps1`, `ci/check_watcher.py` | Бойовий тест (`cirun --combat`, Windows): встановлення пакета, подача тестових файлів у теку партіями від SYSTEM, прибирання всього, що приніс тест; `check_watcher.py` звіряє записи `docscan-results.json` з очікуваним (`expected-verdicts.tsv`, `malware/expected.txt`). |
 | `ci/loadtest/` | Навантажувальний тест термінального сервера (RDP-сесії, генератор дій `loadgen.ps1`, звіт `loadtest_report.py`) — див. `DOCSCAN.md`. |
-| `ci/check_verdicts.py` / `.ps1`, `ci/expected-verdicts.tsv` | Документи: вердикт, лікування, повторний скан, оригінали — проти еталона 42 зразків (`--write` — свідома зміна еталона). |
+| `ci/check_verdicts.py` / `.ps1`, `ci/expected-verdicts.tsv` | Документи: вердикт, лікування, повторний скан, оригінали — проти еталона 74 зразків (`--write` — свідома зміна еталона). |
 | `ci/check_corpus.py` | Корпуси й шкідливе ПЗ: вердикти в TSV для звірки Мак ↔ Windows; `expected.txt` — обов'язкові виявлення. |
 | `test-range/gen_test_range.py` | Генерує нешкідливі зразки: `write_docx`, `write_xlsx`, `write_zip`, `rels`, `build_cfb(stream, name)`, `build_cfb_multi`, `vba_project`, `ovba_container`, `build_lnk`, `ole10native`, `ole1_object`, `gen()` / `gen_objects()` / `gen_vba_projects()` / `gen_fp_regressions()` / `gen_archives()`. Вихід (`range/`) — не в git; потрібні файли копіюються в `test-samples/generated/`. |
 | `test-range/run_tests.ps1` | Регресія вручну на Windows: копія зразків → детект+лікування → повторний скан → підсумок. |
@@ -2356,7 +2414,7 @@ Go-вотчері (`services/cmd/watcher/config.go`: `defDocExt` / `defGenExt`) 
 **Модуль / політика / лікування**
 - Правила макросів бачать код через `vba_lines`: коментарі (`'`, `Rem`) і рядки `Attribute` туди не входять, тож закоментований `Shell` не спрацює. Вендорні правила (Шар 2) і далі сканують весь `vba_code`, разом з коментарями.
 - Масиви фактів обмежені (rels 256, entries 512, embedded 64, dde 32); при переповненні `*_truncated = 1`.
-- Legacy OLE (`.doc/.xls`) з дією лікування → **карантин** (не лікується на місці); RTF з вбудованим об'єктом (`embedded`) — теж карантин; PDF — лише `quarantine` або `detect-only`.
+- Legacy OLE (`.doc/.xls`) з дією лікування → **карантин** (не лікується на місці); RTF з вбудованим об'єктом (`embedded`) або DDE-полем (`dde`) — теж карантин; PDF — лише `quarantine` або `detect-only`.
 - Excel: DDE-формула видаляється разом з `<f>` (лишається збережене значення); якщо це «головна» спільна
   формула (`t="shared"`), залежні комірки Excel може попросити відновити. `ddeLink` після лікування —
   порожній зовнішній зв'язок (Excel покаже його як недоступний).
@@ -2389,7 +2447,7 @@ Go-вотчері (`services/cmd/watcher/config.go`: `defDocExt` / `defGenExt`) 
 - Документ, який редагують, сканується не частіше ніж раз на `-RescanCooldown`; між сканами проміжні версії
   не перевіряються (перевіряється остання).
 - Шумні індикатори (`invalid_trailer_structure`, `invalid_xref_numbers`, `powershell`, `Contains_VBA_macro_code`, …) мають тег `docscan_info` → `yara_info_matches`, вердикт не змінюють (на 476 легітимних локальних документах: 25 хибних MEDIUM → 0). `DS_PDF_OPENACTION` без JS — INFO (усі 35 таких були легітимні).
-- ZIP: розбирається лише перший рівень (архів в архіві не відкривається), до 32 документів усередині, кожен ≤ 64 МБ, разом ≤ 128 МБ; не-документи всередині — вендорними правилами (до 8 МБ на файл, 32 МБ разом); зашифровані частини не читаються (лише імена). RAR, 7z, ISO/IMG, VHD — лише вендорні правила на сам файл, без розпакування.
+- ZIP: до 3 рівнів вкладеності (zip у zip), до 32 документів усередині, кожен ≤ 64 МБ, разом ≤ 128 МБ; не-документи всередині — вендорними правилами (до 8 МБ на файл, 32 МБ разом); зашифровані частини не читаються (лише імена). ISO 9660 (`.iso`, `.img` з ISO усередині), RAR (4, 5) і 7z — так само (RAR / 7z ще й з межею 512 МБ розпаковування на файл — проти бомб у solid-архівах). VHD/VHDX та образи IMG з FAT — лише вендорні правила на сам файл, без розпакування; у 7z не розпаковуються BZip2 / Deflate64 / ZSTD (імена видно).
 - Переповнення буфера FileSystemWatcher (тисячі файлів разом) → події втрачаються; вотчер через 60 с
   доскановує файли, змінені з того моменту (обхід `-WatchPath` — на великих профілях займає час).
 - `.odt/.ods/.odp`, `.scf`, `.library-ms`, `.chm`, `.mht/.mhtml` на шкідливе не скануються — готових правил немає

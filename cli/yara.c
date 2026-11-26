@@ -111,6 +111,7 @@ typedef struct _DOCSCAN_STATE
   char vba_evidence[512];
   char lnk_target[512];
   char lnk_args[512];
+  char pdf_launch_target[512];
   char archive_docs[1024];   // documents inside a plain ZIP archive that were inspected
   char* vba;                 // copy of docscan.vba_code (Layer-2 re-scan)
   struct ds_part* parts;     // copies of docscan.parts[] (Layer-2 re-scan of document pieces)
@@ -209,6 +210,9 @@ static char* docscan_extract = NULL;
 // --docscan-extract FILE as UTF-8: on Windows taken from the wide argv (like --docscan-backup-dir),
 // so a path with non-ANSI characters (e.g. Cyrillic) is written to exactly.
 static char docscan_extract_utf8[4096];
+// --docscan-objects FILE: the report of the active content (docscan_objects_report), UTF-8 path as above
+static char* docscan_objects = NULL;
+static char docscan_objects_utf8[4096];
 static bool docscan_disarm_flag = false;
 static bool docscan_confine_check = false;  // --docscan-confine-check (Windows test of the sandbox)
 // Windows sandbox (docscan_sandbox.h): a docscan run of one file parses it in a locked-down worker.
@@ -277,6 +281,13 @@ args_option_t options[] = {
         _T("docscan-extract"),
         &docscan_extract,
         _T("write decompressed VBA to FILE (for a 2nd vendor-rules scan)"),
+        _T("FILE")),
+
+    OPT_STRING(
+        0,
+        _T("docscan-objects"),
+        &docscan_objects,
+        _T("write a report of the active content (PDF JS, links, DDE, objects) to FILE"),
         _T("FILE")),
 
     OPT_BOOLEAN(
@@ -1594,14 +1605,18 @@ static void docscan_capture(YR_OBJECT* m, DOCSCAN_STATE* st)
   st->ds.present = 1;
 
   st->ftype = "unknown";
-  // a plain ZIP archive: disarm type 6 = quarantine the whole archive (a document inside a zip is not
+  // an archive (ZIP, ISO, RAR, 7z): disarm type 6 = quarantine the whole archive (a document inside is not
   // cured in place)
-  if (yr_object_get_integer(m, "is_archive") == 1) { st->ftype = "zip"; st->ds.type = 6; }
+  if (yr_object_get_integer(m, "is_iso") == 1) { st->ftype = "iso"; st->ds.type = 6; }
+  else if (yr_object_get_integer(m, "is_rar") == 1) { st->ftype = "rar"; st->ds.type = 6; }
+  else if (yr_object_get_integer(m, "is_7z") == 1) { st->ftype = "7z"; st->ds.type = 6; }
+  else if (yr_object_get_integer(m, "is_archive") == 1) { st->ftype = "zip"; st->ds.type = 6; }
   else if (yr_object_get_integer(m, "is_ooxml") == 1) { st->ftype = "ooxml"; st->ds.type = 1; }
   else if (yr_object_get_integer(m, "is_ole") == 1) { st->ftype = "ole"; st->ds.type = 2; }
   else if (yr_object_get_integer(m, "is_rtf") == 1) { st->ftype = "rtf"; st->ds.type = 3; }
   else if (yr_object_get_integer(m, "is_pdf") == 1) { st->ftype = "pdf"; st->ds.type = 4; }
   else if (yr_object_get_integer(m, "is_lnk") == 1) { st->ftype = "lnk"; st->ds.type = 5; }
+  else if (yr_object_get_integer(m, "is_onenote") == 1) { st->ftype = "onenote"; st->ds.type = 7; }
 
   docscan_copy_string(m, "template_url", st->template_url, sizeof(st->template_url));
   docscan_copy_string(m, "archive_docs", st->archive_docs, sizeof(st->archive_docs));
@@ -1609,6 +1624,7 @@ static void docscan_capture(YR_OBJECT* m, DOCSCAN_STATE* st)
   docscan_copy_string(m, "vba_evidence", st->vba_evidence, sizeof(st->vba_evidence));
   docscan_copy_string(m, "lnk_target", st->lnk_target, sizeof(st->lnk_target));
   docscan_copy_string(m, "lnk_args", st->lnk_args, sizeof(st->lnk_args));
+  docscan_copy_string(m, "pdf_launch_target", st->pdf_launch_target, sizeof(st->pdf_launch_target));
 
   int np = (int) yr_object_get_integer(m, "number_of_parts");
   if (np > 0 && np <= 1024)
@@ -1818,6 +1834,7 @@ static void print_docscan_json(DOCSCAN_STATE* st)
   docscan_json_evidence("vba_evidence", st->vba_evidence, 0, &fe);
   docscan_json_evidence("lnk_target", st->lnk_target, 0, &fe);
   docscan_json_evidence("lnk_args", st->lnk_args, 1, &fe);
+  docscan_json_evidence("pdf_launch_target", st->pdf_launch_target, 1, &fe);
   docscan_json_evidence("archive_docs", st->archive_docs, 0, &fe);
   printf("}");  // close "evidence"
 
@@ -2476,6 +2493,325 @@ static int critical_setup(void)
   return ok;
 }
 
+// ---- --docscan-objects: a text report of the active content found in the document --------------------------
+// UTF-8 text, one section per object: a header line "### <kind>: <title>", then its content (code, target,
+// command). A content line starting with "###" gets a leading space, so headers stay unambiguous. The VBA code
+// is not repeated here (--docscan-extract has it). Nothing is written when the document has no such object.
+// The watcher keeps the file next to the macro code; the web page "Objects" reads it. Capped at 8 MB.
+
+#define DOCSCAN_OBJECTS_MAX (8u * 1024 * 1024)
+
+typedef struct
+{
+  char* p;
+  size_t n, cap;
+  int sections;
+} objrep;
+
+static void objrep_put(objrep* r, const char* s, size_t n)
+{
+  if (r->n + n + 1 > DOCSCAN_OBJECTS_MAX)
+    n = r->n + 1 < DOCSCAN_OBJECTS_MAX ? DOCSCAN_OBJECTS_MAX - r->n - 1 : 0;
+  if (n == 0)
+    return;
+  if (r->n + n + 1 > r->cap)
+  {
+    size_t nc = r->cap ? r->cap : 4096;
+    while (nc < r->n + n + 1)
+      nc *= 2;
+    char* np = (char*) realloc(r->p, nc);
+    if (np == NULL)
+      return;
+    r->p = np;
+    r->cap = nc;
+  }
+  memcpy(r->p + r->n, s, n);
+  r->n += n;
+  r->p[r->n] = '\0';
+}
+
+static void objrep_head(objrep* r, const char* kind, const char* title)
+{
+  objrep_put(r, "### ", 4);
+  objrep_put(r, kind, strlen(kind));
+  objrep_put(r, ": ", 2);
+  objrep_put(r, title, strlen(title));
+  objrep_put(r, "\n", 1);
+  r->sections++;
+}
+
+// the content of a section: NUL / control bytes (except tab, CR, LF) shown as spaces, "###" lines escaped
+static void objrep_body(objrep* r, const char* s, size_t n)
+{
+  char buf[1024];
+  size_t k = 0;
+  int bol = 1;
+  for (size_t i = 0; i < n; i++)
+  {
+    unsigned char c = (unsigned char) s[i];
+    if (bol && n - i >= 3 && memcmp(s + i, "###", 3) == 0)
+      buf[k++] = ' ';
+    buf[k++] = (c < 0x20 && c != '\t' && c != '\r' && c != '\n') ? ' ' : (char) c;
+    bol = c == '\n';
+    if (k >= sizeof(buf) - 2)
+    {
+      objrep_put(r, buf, k);
+      k = 0;
+    }
+  }
+  if (n > 0 && s[n - 1] != '\n')
+    buf[k++] = '\n';
+  objrep_put(r, buf, k);
+}
+
+static void objrep_field(objrep* r, YR_OBJECT* m, const char* field, const char* kind, const char* title)
+{
+  SIZED_STRING* v = yr_object_get_string(m, field);
+  if (v != NULL && v->length > 0)
+  {
+    objrep_head(r, kind, title);
+    objrep_body(r, v->c_string, (size_t) v->length);
+  }
+}
+
+// formulas (<f>...</f>) of an Excel macro sheet XML part, XML entities decoded, one per line
+static void objrep_xlm(objrep* r, const char* x, size_t n)
+{
+  size_t i = 0;
+  while (i + 3 < n)
+  {
+    const char* f = (const char*) memchr(x + i, '<', n - i);
+    if (f == NULL)
+      break;
+    i = (size_t) (f - x) + 1;
+    if (i + 1 >= n || x[i] != 'f' || (x[i + 1] != '>' && x[i + 1] != ' '))
+      continue;
+    const char* gt = (const char*) memchr(x + i, '>', n - i);
+    if (gt == NULL || gt[-1] == '/')
+      continue;
+    size_t a = (size_t) (gt - x) + 1, e = a;
+    while (e + 3 < n && memcmp(x + e, "</f>", 4) != 0) e++;
+    if (e + 3 >= n)
+      break;
+    char line[1024];
+    size_t k = 0;
+    for (size_t j = a; j < e && k + 2 < sizeof(line); j++)
+    {
+      static const struct { const char* ent; char ch; } ents[] = {
+          {"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'}, {"&quot;", '"'}, {"&apos;", '\''}};
+      int hit = 0;
+      for (size_t t = 0; t < sizeof(ents) / sizeof(ents[0]) && !hit; t++)
+      {
+        size_t el = strlen(ents[t].ent);
+        if (e - j >= el && memcmp(x + j, ents[t].ent, el) == 0)
+        {
+          line[k++] = ents[t].ch;
+          j += el - 1;
+          hit = 1;
+        }
+      }
+      if (!hit)
+        line[k++] = x[j];
+    }
+    line[k++] = '\n';
+    objrep_body(r, line, k);
+    i = e + 4;
+  }
+}
+
+static void docscan_objects_report(YR_OBJECT* m, objrep* r)
+{
+  char title[600];
+  int np = (int) yr_object_get_integer(m, "number_of_parts");
+  if (np < 0 || np > 1024)
+    np = 0;
+
+  // PDF
+  for (int i = 0; i < np; i++)
+  {
+    SIZED_STRING* nm = yr_object_get_string(m, "parts[%i].name", i);
+    SIZED_STRING* dt = yr_object_get_string(m, "parts[%i].data", i);
+    if (nm == NULL || dt == NULL)
+      continue;
+    if (strncmp(nm->c_string, "pdf:js[", 7) == 0 || strncmp(nm->c_string, "pdf:xfa[", 8) == 0)
+    {
+      objrep_head(r, "pdf-js", nm->c_string);
+      objrep_body(r, dt->c_string, (size_t) dt->length);
+    }
+    else if (strncmp(nm->c_string, "pdf:embedded[", 13) == 0)
+    {
+      const char* bang = strchr(nm->c_string, '!');
+      int pe = dt->length > 2 && dt->c_string[0] == 'M' && dt->c_string[1] == 'Z';
+      snprintf(title, sizeof(title), "%s (%lld bytes%s)", bang ? bang + 1 : nm->c_string, (long long) dt->length,
+               pe ? ", program MZ" : "");
+      objrep_head(r, "pdf-embedded", title);
+    }
+  }
+  objrep_field(r, m, "pdf_launch_target", "pdf-launch", "program");
+  objrep_field(r, m, "pdf_uris", "pdf-uri", "links");
+
+  // OneNote: embedded files (parts "one:file[N]!<kind>") and the file names of the section
+  for (int i = 0; i < np; i++)
+  {
+    SIZED_STRING* nm = yr_object_get_string(m, "parts[%i].name", i);
+    SIZED_STRING* dt = yr_object_get_string(m, "parts[%i].data", i);
+    if (nm == NULL || dt == NULL || strncmp(nm->c_string, "one:file[", 9) != 0)
+      continue;
+    const char* bang = strchr(nm->c_string, '!');
+    snprintf(title, sizeof(title), "%.*s (%lld bytes, %s)", bang ? (int) (bang - nm->c_string) : (int) nm->length,
+             nm->c_string, (long long) dt->length, bang ? bang + 1 : "?");
+    objrep_head(r, "onenote", title);
+    // scripts and HTML are text: shown (first 64 KB); programs and other binary data are not
+    if (bang && (strcmp(bang + 1, "script") == 0 || strcmp(bang + 1, "html") == 0))
+      objrep_body(r, dt->c_string, dt->length < 65536 ? (size_t) dt->length : 65536);
+  }
+  objrep_field(r, m, "onenote_names", "onenote", "file names in the section");
+
+  // Windows shortcut
+  objrep_field(r, m, "lnk_target", "lnk", "target");
+  objrep_field(r, m, "lnk_args", "lnk", "arguments");
+
+  // DDE fields
+  int nd = (int) yr_object_get_integer(m, "number_of_dde");
+  for (int i = 0; i >= 0 && i < nd && i < 1024; i++)
+  {
+    SIZED_STRING* v = yr_object_get_string(m, "dde[%i]", i);
+    if (v == NULL || v->length == 0)
+      continue;
+    snprintf(title, sizeof(title), "field %d", i + 1);
+    objrep_head(r, "dde", title);
+    objrep_body(r, v->c_string, (size_t) v->length);
+  }
+
+  // Excel 4.0 macro sheets: the formulas of the XLSX/XLSM macro-sheet parts
+  int64_t xlm = yr_object_get_integer(m, "xlm_macrosheets");
+  if (xlm > 0 && xlm != YR_UNDEFINED)
+  {
+    int shown = 0;
+    for (int i = 0; i < np; i++)
+    {
+      SIZED_STRING* nm = yr_object_get_string(m, "parts[%i].name", i);
+      SIZED_STRING* dt = yr_object_get_string(m, "parts[%i].data", i);
+      if (nm == NULL || dt == NULL || strstr(nm->c_string, "xl/macrosheets/") == NULL)
+        continue;
+      objrep_head(r, "xlm", nm->c_string);
+      objrep_xlm(r, dt->c_string, (size_t) dt->length);
+      shown = 1;
+    }
+    SIZED_STRING* xf = yr_object_get_string(m, "xlm_formulas");
+    if (xf != NULL && xf->length > 0)
+    {
+      objrep_head(r, "xlm", "Excel 97-2003 macro sheets");
+      objrep_body(r, xf->c_string, (size_t) xf->length);
+      shown = 1;
+    }
+    if (!shown)
+    {
+      snprintf(title, sizeof(title), "%lld macro sheet(s), formulas not extracted", (long long) xlm);
+      objrep_head(r, "xlm", title);
+    }
+  }
+
+  // relationships to outside the document (remote template, OLE link, frame, Follina handler ...)
+  int ne = (int) yr_object_get_integer(m, "number_of_external_rels");
+  for (int i = 0; i >= 0 && i < ne && i < 1024; i++)
+  {
+    SIZED_STRING* ty = yr_object_get_string(m, "external_rels[%i].type", i);
+    SIZED_STRING* tg = yr_object_get_string(m, "external_rels[%i].target", i);
+    if (tg == NULL || tg->length == 0)
+      continue;
+    const char* t = ty ? ty->c_string : "";
+    const char* sl = strrchr(t, '/');
+    objrep_head(r, "external", sl ? sl + 1 : t);
+    objrep_body(r, tg->c_string, (size_t) tg->length);
+  }
+
+  // embedded objects
+  int nk = (int) yr_object_get_integer(m, "number_of_packages");
+  for (int i = 0; i >= 0 && i < nk && i < 1024; i++)
+  {
+    SIZED_STRING* nm = yr_object_get_string(m, "packages[%i].name", i);
+    SIZED_STRING* src = yr_object_get_string(m, "packages[%i].source", i);
+    snprintf(title, sizeof(title), "%s (%s)", nm ? nm->c_string : "?", src ? src->c_string : "?");
+    objrep_head(r, "package", title);
+  }
+  int nb = (int) yr_object_get_integer(m, "number_of_embedded");
+  for (int i = 0; i >= 0 && i < nb && i < 1024; i++)
+  {
+    SIZED_STRING* nm = yr_object_get_string(m, "embedded[%i].name", i);
+    int64_t sz = yr_object_get_integer(m, "embedded[%i].size", i);
+    int pe = yr_object_get_integer(m, "embedded[%i].is_pe", i) == 1;
+    int lnk = yr_object_get_integer(m, "embedded[%i].is_lnk", i) == 1;
+    snprintf(title, sizeof(title), "%s (%lld bytes%s%s)", nm ? nm->c_string : "?",
+             (long long) (sz == YR_UNDEFINED ? 0 : sz), pe ? ", program MZ" : "", lnk ? ", shortcut" : "");
+    objrep_head(r, "embedded", title);
+  }
+  int na = (int) yr_object_get_integer(m, "number_of_activex");
+  for (int i = 0; i >= 0 && i < na && i < 1024; i++)
+  {
+    SIZED_STRING* v = yr_object_get_string(m, "activex[%i]", i);
+    if (v != NULL && v->length > 0)
+      objrep_head(r, "activex", v->c_string);
+  }
+  int64_t eq = yr_object_get_integer(m, "equation_objects");
+  if (eq > 0 && eq != YR_UNDEFINED)
+  {
+    snprintf(title, sizeof(title), "%lld Equation Editor object(s)", (long long) eq);
+    objrep_head(r, "equation", title);
+  }
+  int nc = (int) yr_object_get_integer(m, "number_of_altchunks");
+  for (int i = 0; i >= 0 && i < nc && i < 1024; i++)
+  {
+    SIZED_STRING* v = yr_object_get_string(m, "altchunks[%i]", i);
+    if (v != NULL && v->length > 0)
+      objrep_head(r, "altchunk", v->c_string);
+  }
+
+  objrep_field(r, m, "archive_docs", "archive", "documents inside");
+
+  // encryption: opened with a password that needs no typing, or not readable
+  int64_t pe = yr_object_get_integer(m, "pdf_encrypted");
+  if (pe == 1)
+    objrep_head(r, "encrypted", "PDF opened with the empty user password: its content is checked");
+  else if (pe == 2)
+    objrep_head(r, "encrypted", "PDF needs a user password: its content is not read");
+  if (yr_object_get_integer(m, "decrypted") == 1)
+    objrep_head(r, "encrypted", "opened with Excel's default password VelvetSweatshop: its content is checked");
+  else if (yr_object_get_integer(m, "encrypted") == 1)
+    objrep_head(r, "encrypted", "Office password: the content is not read");
+}
+
+// CALLBACK_MSG_MODULE_IMPORTED: write (or, in the sandbox worker, hand to the broker) the objects report
+static void docscan_objects_write(YR_OBJECT* m)
+{
+  objrep r = {0};
+  docscan_objects_report(m, &r);
+  if (r.sections > 0 && r.n > 0)
+  {
+#if defined(_WIN32)
+    if (docscan_worker_active())
+    {
+      if (!docscan_worker_send(DOCSCAN_REC_OBJECTS, r.p, r.n, NULL, 0))
+        fprintf(stderr, "error: docscan worker: cannot pass the objects report to the broker\n");
+    }
+    else
+    {
+      FILE* fh = fopen_utf8(docscan_objects_utf8, L"wb");
+#else
+    {
+      FILE* fh = fopen(docscan_objects_utf8, "wb");
+#endif
+      if (fh != NULL)
+      {
+        fwrite(r.p, 1, r.n, fh);
+        fclose(fh);
+      }
+    }
+  }
+  free(r.p);
+}
+
+
 static int callback(
     YR_SCAN_CONTEXT* context,
     int message,
@@ -2538,7 +2874,7 @@ static int callback(
 
   case CALLBACK_MSG_MODULE_IMPORTED:
 
-    if (docscan_json || docscan_extract != NULL || docscan_disarm_flag)
+    if (docscan_json || docscan_extract != NULL || docscan_objects != NULL || docscan_disarm_flag)
     {
       object = (YR_OBJECT*) message_data;
 
@@ -2575,6 +2911,9 @@ static int callback(
             }
           }
         }
+
+        if (docscan_objects != NULL)
+          docscan_objects_write(object);
 
         // The JSON line is printed at CALLBACK_MSG_SCAN_FINISHED.
       }
@@ -2849,9 +3188,9 @@ int _tmain(int argc, const char_t** argv)
   }
   // the same for the --critical-* paths
   {
-    const wchar_t* copts[3] = {L"--critical-rules", L"--critical-out", L"--docscan-extract"};
-    char* cdst[3] = {critical_rules_utf8, critical_out_utf8, docscan_extract_utf8};
-    for (int k = 0; k < 3; k++)
+    const wchar_t* copts[4] = {L"--critical-rules", L"--critical-out", L"--docscan-extract", L"--docscan-objects"};
+    char* cdst[4] = {critical_rules_utf8, critical_out_utf8, docscan_extract_utf8, docscan_objects_utf8};
+    for (int k = 0; k < 4; k++)
       for (int i = 1; i < argc; i++)
       {
         size_t ol = wcslen(copts[k]);
@@ -2881,6 +3220,8 @@ int _tmain(int argc, const char_t** argv)
     snprintf(critical_out_utf8, sizeof(critical_out_utf8), "%s", critical_out_arg);
   if (docscan_extract != NULL)
     snprintf(docscan_extract_utf8, sizeof(docscan_extract_utf8), "%s", docscan_extract);
+  if (docscan_objects != NULL)
+    snprintf(docscan_objects_utf8, sizeof(docscan_objects_utf8), "%s", docscan_objects);
 #endif
 
 #if defined(_WIN32)
@@ -2899,7 +3240,8 @@ int _tmain(int argc, const char_t** argv)
     if (docscan_confine_check)
       return docscan_worker_confine_check();
   }
-  else if (docscan_json || docscan_disarm_flag || docscan_extract != NULL || critical_rules_arg != NULL ||
+  else if (docscan_json || docscan_disarm_flag || docscan_extract != NULL || docscan_objects != NULL ||
+           critical_rules_arg != NULL ||
            docscan_confine_check)
   {
 #if defined(_UNICODE)
@@ -2914,6 +3256,7 @@ int _tmain(int argc, const char_t** argv)
       cfg.target = one_file ? argv[argc - 1] : NULL;
       cfg.target_utf8 = target_utf8;
       cfg.extract_utf8 = docscan_extract != NULL ? docscan_extract_utf8 : "";
+      cfg.objects_utf8 = docscan_objects != NULL ? docscan_objects_utf8 : "";
       cfg.critical_utf8 = critical_out_utf8;
       cfg.backup_utf8 = docscan_backup_dir_utf8;
       cfg.timeout = timeout;

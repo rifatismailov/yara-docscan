@@ -56,7 +56,8 @@ var forbidden = []struct {
 	what string
 }{
 	{regexp.MustCompile(`\b(192\.168\.(1|17|88|129)|10\.10\.67|172\.118\.18)\.\d{1,3}\b`), "internal IP address"},
-	{regexp.MustCompile(`(?i)(` + "fort" + "una" + `|` + "odessa" + `\.ua)`), "internal host / user name"},
+	// цілим словом: "Unfortunately" у сторонньому коді — не ім'я домену
+	{regexp.MustCompile(`(?i)(\b` + "fort" + "una" + `\b|` + "odessa" + `\.ua)`), "internal host / user name"},
 	{regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token)['"]?\s*[:=]\s*['"][^'"\s]{6,}['"]`), "password / token value"},
 	{regexp.MustCompile(`\b[0-9a-f]{40}\b`), "40-hex token (Forgejo/GitHub)"},
 }
@@ -67,12 +68,15 @@ var forbidden = []struct {
 //     джерел (чужий публічний текст). Хеші комітів у source_url, SHA-1 зразків у meta, назви фірм із
 //     сертифікатів, рядки атакувальних інструментів (приватні IP у командах, "OpenProcessToken") там — норма.
 //   - build_vendor_rules.py: закріплені коміти джерел (40 hex) — публічні хеші git, не токени.
+//   - libyara/modules/docscan/vendor: вихідний код libarchive / xz з підписаних релізів (DOCSCAN.md).
 var skipChecks = []struct {
 	path *regexp.Regexp
 	what string // "" — усі перевірки рядків
 }{
 	{regexp.MustCompile(`^docscan-project/rules/(general|maldoc)/|^docscan-project/rules/LICENSE-`), ""},
 	{regexp.MustCompile(`^docscan-project/rules/tools/build_vendor_rules\.py$`), "40-hex token (Forgejo/GitHub)"},
+	// сторонній код модуля (libarchive, xz): чужий публічний текст як є, з закріплених релізів
+	{regexp.MustCompile(`^libyara/modules/docscan/vendor/`), ""},
 }
 
 // skipped — чи не застосовувати перевірку what до файлу path.

@@ -1,7 +1,7 @@
 // libFuzzer target: docscan parsers called directly, bypassing magic dispatch.
 //
 // The first input byte selects the target, the rest is the payload:
-//   0 CFB/OLE + VBA   1 LNK    2 RTF    3 PDF    4 OOXML (zip)
+//   0 CFB/OLE + VBA   1 LNK    2 RTF    3 PDF    4 OOXML (zip) / RAR / 7z (by magic)
 //   5 MS-OVBA decompress        6 .rels parser   7 disarm (cure a temp file)
 // A first byte >= 0xF0 selects the critical-information text path instead:
 //   text extraction (all formats; extension "", txt, csv by the low bits),
@@ -134,7 +134,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
   case 1: docscan_inspect_lnk(d, n, &r); break;
   case 2: docscan_inspect_rtf(d, n, &r); break;
   case 3: docscan_inspect_pdf(d, n, &r); break;
-  case 4: docscan_inspect_ooxml(d, n, &r); break;
+  case 4:  // ZIP; a RAR / 7z payload goes to the libarchive reader (inspect_rar7z.c)
+    if (docscan_detect_magic(d, n) == DOCSCAN_TYPE_RAR || docscan_detect_magic(d, n) == DOCSCAN_TYPE_7Z)
+      docscan_inspect_rar7z(d, n, &r);
+    else
+      docscan_inspect_ooxml(d, n, &r);
+    break;
   case 5:
   {
     size_t out = 0;

@@ -69,13 +69,8 @@ var funcs = template.FuncMap{
 	},
 	"add":       func(a, b int) int { return a + b },
 	"hasPrefix": strings.HasPrefix,
-	"mb": func(b int64) string {
-		if b < 1<<20 {
-			return fmt.Sprintf("%.0f КБ", float64(b)/1024)
-		}
-		return fmt.Sprintf("%.1f МБ", float64(b)/(1<<20))
-	},
-	"pair": func(a, b any) []any { return []any{a, b} }, // два аргументи у вкладений шаблон (сторінка + дані)
+	"mb":        mb,
+	"pair":      func(a, b any) []any { return []any{a, b} }, // два аргументи у вкладений шаблон (сторінка + дані)
 }
 
 // routes — сторінки й дії після входу.
@@ -84,8 +79,8 @@ var routes = map[string]func(*server, *req){
 	"/detections":         (*server).detections,
 	"/record":             (*server).record,
 	"/logs":               (*server).logs,
-	"/macros":             (*server).macros,
-	"/macro":              (*server).macro,
+	"/objects":            (*server).objects,
+	"/object":             (*server).object,
 	"/scan":               (*server).scanPage,
 	"/scan/start":         (*server).scanStart,
 	"/scan/stop":          (*server).scanStop,
@@ -227,4 +222,12 @@ func (s *server) back(q *req, to, flash string) {
 		to += sep + "flash=" + url.QueryEscape(flash)
 	}
 	http.Redirect(q.w, q.r, to, http.StatusSeeOther)
+}
+
+// mb — розмір для людини: КБ до мегабайта, далі МБ.
+func mb(b int64) string {
+	if b < 1<<20 {
+		return fmt.Sprintf("%.0f КБ", float64(b)/1024)
+	}
+	return fmt.Sprintf("%.1f МБ", float64(b)/(1<<20))
 }

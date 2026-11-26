@@ -164,10 +164,12 @@ type scanOut struct {
 }
 
 // One yara64 run: JSON (policy + vendor) and, for documents, the disarm action. For a document the decompressed
-// VBA is written to macroTmp (yara writes it only when there are macros, before any disarm), and with the
+// VBA is written to wk.macroTmp (yara writes it only when there are macros, before any disarm) and the report of
+// the active content (PDF JS, links, DDE, objects) to wk.objTmp (only when there is some); with the
 // critical check the text goes to critTmp: a private queue file of this worker, appended to the real queue by
 // the caller (several yara64 appending to one file at once could interleave their lines).
-func (w *Watcher) invokeScan(path string, cure, extract, critical bool, macroTmp, critTmp string) scanOut {
+func (w *Watcher) invokeScan(path string, cure, extract, critical bool, wk *worker) scanOut {
+	macroTmp, critTmp := wk.macroTmp, wk.critTmp
 	args := []string{"-w", "--docscan-json"}
 	if cure {
 		args = append(args, "--docscan-disarm", "--docscan-backup-dir="+w.c.BackupDir)
@@ -175,6 +177,10 @@ func (w *Watcher) invokeScan(path string, cure, extract, critical bool, macroTmp
 	if extract {
 		os.Remove(macroTmp)
 		args = append(args, "--docscan-extract="+macroTmp)
+		if wk.objTmp != "" {
+			os.Remove(wk.objTmp)
+			args = append(args, "--docscan-objects="+wk.objTmp)
+		}
 	}
 	if extract && w.criticalOn && critical {
 		os.Remove(critTmp)
@@ -381,12 +387,13 @@ func (w *Watcher) scanFile(path, evt string, wk *worker, o scanOpts) *Record {
 		// vendor rules see the bytes BEFORE disarm: yara collects the matches before --docscan-disarm.
 		// The same content goes to the E5Search queue once (disarm retries / DisarmPending rescan it).
 		critNew := cat == "document" && w.criticalOn && w.critClaim(sha)
-		// a .zip is a "general" file, but the module inspects the documents inside it: disarm (= quarantine of
-		// the whole archive when a document inside is dangerous) and the macro copy apply to it too; the
-		// critical-information check does not (it is for documents themselves)
-		isZip := ext == ".zip"
+		// an archive (.zip, .rar, .7z) or a disk image (.iso / .img, ISO 9660) is a "general" file, but the module
+		// inspects the files inside it: disarm (= quarantine of the whole archive when a file inside is dangerous)
+		// and the macro / objects copy apply to it too; the critical-information check does not (it is for
+		// documents themselves)
+		isZip := ext == ".zip" || ext == ".rar" || ext == ".7z" || ext == ".iso" || ext == ".img"
 		doc := cat == "document"
-		so := w.invokeScan(path, !w.noDisarmFor(r) && (doc || isZip), doc || isZip, critNew && doc, wk.macroTmp, wk.critTmp)
+		so := w.invokeScan(path, !w.noDisarmFor(r) && (doc || isZip), doc || isZip, critNew && doc, wk)
 		r.Errors = append(r.Errors, so.errors...)
 		if critNew && so.ds == nil && so.critical == nil {
 			w.critRelease(sha) // yara64 did not run properly: the check did not happen
@@ -403,6 +410,9 @@ func (w *Watcher) scanFile(path, evt string, wk *worker, o scanOpts) *Record {
 				mc.Uploaded = w.sendMacro(mc.File)
 				r.Macro = mc
 			}
+		}
+		if doc || isZip {
+			w.saveObjects(sha, r, so.ds, wk.objTmp)
 		}
 		if so.ds != nil {
 			r.Docscan, r.ds, r.Disarm = so.raw, so.ds, so.disarm
@@ -437,9 +447,9 @@ func (w *Watcher) scanFile(path, evt string, wk *worker, o scanOpts) *Record {
 				r.Disarm = "quarantined"
 			}
 		}
-		// an archive under another name (a ZIP called soy.exe): yara64 recognises it by its content (ftype
+		// an archive under another name (a ZIP / RAR / 7z called soy.exe): yara64 recognises it by its content (ftype
 		// "zip") and checks the files inside - a vendor rule on a file inside gives MEDIUM (reported only)
-		if so.ds != nil && so.ds.Ftype == "zip" && !doc && !isZip {
+		if so.ds != nil && isArchiveFtype(so.ds.Ftype) && !doc && !isZip {
 			var inner []string
 			for _, pm := range so.ds.YaraPartMatches {
 				inner = append(inner, pm.Rules...)
@@ -455,6 +465,11 @@ func (w *Watcher) scanFile(path, evt string, wk *worker, o scanOpts) *Record {
 	}
 	r.Summary = w.summary(r)
 	return r
+}
+
+// isArchiveFtype: the module opened the file as an archive (ftype of yara64's docscan JSON)
+func isArchiveFtype(f string) bool {
+	return f == "zip" || f == "rar" || f == "7z" || f == "iso"
 }
 
 func quarantine(path, dir string) error {

@@ -8,7 +8,7 @@ a working payload — macros only assign inert strings; URLs point to test hosts
 
 Run:  python3 gen_test_range.py [out_dir]   (default: ./range)
 """
-import os, sys, struct, zipfile
+import io, os, sys, struct, zipfile, zlib, base64
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "range")
 os.makedirs(OUT, exist_ok=True)
@@ -161,9 +161,22 @@ def gen():
     open(os.path.join(OUT, "rtf_objupdate.rtf"), "w").write(rtf)
     created.append("rtf_objupdate.rtf")
 
+    # 1b. RTF DDE fields: plain DDEAUTO, and one split over groups / formatting / \'xx / \uN (Word reads both);
+    #     a clean RTF with an ordinary HYPERLINK field and the words "\fldinst DDEAUTO" as escaped text
+    open(os.path.join(OUT, "rtf_dde_auto.rtf"), "w").write(
+        r'{\rtf1\ansi{\field{\*\fldinst DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe "/k echo DocScan test"}{\fldrslt x}}}')
+    created.append("rtf_dde_auto.rtf")
+    open(os.path.join(OUT, "rtf_dde_split.rtf"), "w").write(
+        r"{\rtf1\ansi{\field{\*\fldinst {\rtlch\insrsid1 D}{\insrsid2 D}\'45{AU}\u84?{O} c:\\\\windows\\\\system32\\\\cmd.exe"
+        r' "/k echo DocScan test"{\*\datafield 0000ff}}{\fldrslt x}}}')
+    created.append("rtf_dde_split.rtf")
+    open(os.path.join(OUT, "rtf_fields_clean.rtf"), "w").write(
+        r'{\rtf1\ansi{\field{\*\fldinst HYPERLINK "http://example.invalid/"}{\fldrslt link}} a manual about \\fldinst DDEAUTO}')
+    created.append("rtf_fields_clean.rtf")
+
     # 2. PDF auto-JS (OpenAction + JavaScript + dangerous API)
-    pdf = ("%%PDF-1.5\n1 0 obj<</OpenAction<</S/JavaScript/JS(app.launchURL('%s'))>>>>endobj\n"
-           "trailer<</Root 1 0 R>>\n%%%%EOF" % TEST_URL)
+    pdf = ("%%PDF-1.5\n1 0 obj<</OpenAction<</S/JavaScript/JS(this.exportDataObject\\({cName: '%s', nLaunch: 2}\\))>>>>endobj\n"
+           "trailer<</Root 1 0 R>>\n%%%%EOF" % "invoice.pdf")
     open(os.path.join(OUT, "pdf_js_auto.pdf"), "w").write(pdf)
     created.append("pdf_js_auto.pdf")
 
@@ -171,6 +184,114 @@ def gen():
     pdf2 = "%PDF-1.5\n1 0 obj<</OpenAction<</S/Launch/F(cmd.exe)>>>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF"   # not %-formatted: a literal %%EOF
     open(os.path.join(OUT, "pdf_launch.pdf"), "w").write(pdf2)
     created.append("pdf_launch.pdf")
+
+    # 3b. PDF objects that are only visible decoded (the module decodes streams / object streams):
+    #     JS in a stream [ASCII85 + Flate] reached by reference; JS dict packed in a compressed object stream;
+    #     /Launch with /Win /F /P; an embedded program (MZ/PE header only) named by its file specification
+    def pdf_doc(objs, root=1):
+        b = b"%PDF-1.7\n"
+        for num, body in objs:
+            b += b"%d 0 obj\n" % num + body + b"\nendobj\n"
+        return b + b"trailer\n<</Root %d 0 R>>\n%%%%EOF\n" % root
+
+    def pdf_stream(d, data, filters=b"/FlateDecode"):
+        if filters == b"/FlateDecode":
+            data = zlib.compress(data)
+        elif filters == b"[/ASCII85Decode/FlateDecode]":
+            data = base64.a85encode(zlib.compress(data)) + b"~>"
+        return b"<<" + d + b"/Filter" + filters + b"/Length %d>>\nstream\n" % len(data) + data + b"\nendstream"
+
+    js = b"var n = 'invoice.pdf'; this.exportDataObject({cName: n, nLaunch: 2});"
+    open(os.path.join(OUT, "pdf_js_stream.pdf"), "wb").write(pdf_doc([
+        (1, b"<</Type/Catalog/OpenAction 2 0 R>>"), (2, b"<</S/JavaScript/JS 3 0 R>>"),
+        (3, pdf_stream(b"", js, b"[/ASCII85Decode/FlateDecode]"))]))
+    created.append("pdf_js_stream.pdf")
+    # a form link button (app.launchURL) in a compressed stream: ordinary form JS -> MEDIUM, not HIGH
+    link = ("app.launchURL('%s/help', true);" % TEST_URL).encode()
+    open(os.path.join(OUT, "pdf_js_link.pdf"), "wb").write(pdf_doc([
+        (1, b"<</Type/Catalog/Pages 2 0 R>>"), (2, b"<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+        (3, b"<</Type/Page/Parent 2 0 R/Annots[4 0 R]>>"), (4, b"<</Type/Annot/Subtype/Widget/A 5 0 R>>"),
+        (5, b"<</S/JavaScript/JS 6 0 R>>"), (6, pdf_stream(b"", link))]))
+    created.append("pdf_js_link.pdf")
+    packed = b"<</S/JavaScript/JS(app.alert\\('DocScan test'\\);)>>"
+    hdr = b"5 0 "
+    open(os.path.join(OUT, "pdf_js_objstm.pdf"), "wb").write(pdf_doc([
+        (1, b"<</Type/Catalog/OpenAction 5 0 R>>"),
+        (4, pdf_stream(b"/Type/ObjStm/N 1/First %d" % len(hdr), hdr + packed))]))
+    created.append("pdf_js_objstm.pdf")
+    open(os.path.join(OUT, "pdf_launch_win.pdf"), "wb").write(pdf_doc([
+        (1, b"<</Type/Catalog/OpenAction<</S/Launch/Win<</F(cmd.exe)/P(/c echo DocScan test)>>>>>>")]))
+    created.append("pdf_launch_win.pdf")
+    mz = b"MZ" + b"\0" * 58 + b"\x40\0\0\0" + b"PE\0\0" + b"\0" * 200
+    open(os.path.join(OUT, "pdf_embedded_exe.pdf"), "wb").write(pdf_doc([
+        (1, b"<</Type/Catalog/Names<</EmbeddedFiles<</Names[(a) 2 0 R]>>>>>>"),
+        (2, b"<</Type/Filespec/F(invoice.exe)/UF(invoice.exe)/EF<</F 3 0 R>>>>"),
+        (3, pdf_stream(b"/Type/EmbeddedFile", mz))]))
+    created.append("pdf_embedded_exe.pdf")
+
+    # 3c. XFA form with a <script> (JavaScript in the XML, no /JS); JS in LZW and RunLength streams;
+    #     a clean PDF with a /URI link (a link alone is no finding)
+    def lzw(data):  # PDF LZWDecode, EarlyChange 1
+        table = {bytes([i]): i for i in range(256)}
+        nxt, width, out_bits, w = 258, 9, [], b""
+        def put(code):
+            out_bits.append((code, width))
+        put(256)
+        for c in data:
+            wc = w + bytes([c])
+            if wc in table:
+                w = wc
+                continue
+            put(table[w])
+            table[wc] = nxt
+            nxt += 1
+            if nxt + 1 >= (1 << width) and width < 12:
+                width += 1
+            w = bytes([c])
+        if w:
+            put(table[w])
+        put(257)
+        acc = bits = 0
+        res = bytearray()
+        for code, wd in out_bits:
+            acc = acc << wd | code
+            bits += wd
+            while bits >= 8:
+                bits -= 8
+                res.append(acc >> bits & 0xFF)
+        if bits:
+            res.append(acc << (8 - bits) & 0xFF)
+        return bytes(res)
+
+    def rle(data):
+        out = bytearray()
+        for i in range(0, len(data), 128):
+            chunk = data[i:i + 128]
+            out += bytes([len(chunk) - 1]) + chunk
+        return bytes(out) + b"\x80"
+
+    def raw_stream(d, data, filt):
+        return b"<<" + d + b"/Filter" + filt + b"/Length %d>>\nstream\n" % len(data) + data + b"\nendstream"
+
+    xfa = ('<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template><subform><event activity="initialize">'
+           '<script contentType="application/x-javascript">this.exportDataObject({cName: &quot;%s&quot;, nLaunch: 2});</script>'
+           '</event></subform></template></xdp:xdp>' % "invoice.pdf").encode()
+    open(os.path.join(OUT, "pdf_xfa_js.pdf"), "wb").write(pdf_doc([
+        (1, b"<</Type/Catalog/AcroForm 2 0 R>>"), (2, b"<</Fields[]/XFA 3 0 R>>"),
+        (3, pdf_stream(b"", xfa))]))
+    created.append("pdf_xfa_js.pdf")
+    open(os.path.join(OUT, "pdf_js_lzw.pdf"), "wb").write(pdf_doc([
+        (1, b"<</Type/Catalog/OpenAction 2 0 R/Names<</JavaScript<</Names[(b) 4 0 R]>>>>>>"),
+        (2, b"<</S/JavaScript/JS 3 0 R>>"),
+        (3, raw_stream(b"", lzw(b"this.exportDataObject({cName: 'DocScan test', nLaunch: 2});" * 3), b"/LZWDecode")),
+        (4, b"<</S/JavaScript/JS 5 0 R>>"),
+        (5, raw_stream(b"", rle(b"app.alert('DocScan RunLength test');"), b"/RunLengthDecode"))]))
+    created.append("pdf_js_lzw.pdf")
+    open(os.path.join(OUT, "pdf_uri_clean.pdf"), "wb").write(pdf_doc([
+        (1, b"<</Type/Catalog/Pages 2 0 R>>"), (2, b"<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+        (3, b"<</Type/Page/Parent 2 0 R/Annots[4 0 R]>>"),
+        (4, b"<</Type/Annot/Subtype/Link/A<</S/URI/URI(https://example.invalid/docs)>>>>")]))
+    created.append("pdf_uri_clean.pdf")
 
     # 4. Remote Template (settings.xml.rels external attachedTemplate)
     write_docx("remote_template.docx", {
@@ -278,6 +399,7 @@ def gen():
     created += gen_vba_projects()
     created += gen_fp_regressions()
     created += gen_archives()
+    created += gen_encrypted()
 
     return created
 
@@ -345,6 +467,64 @@ def gen_objects():
     eof = struct.pack("<HH", 0x000A, 0)
     open(os.path.join(OUT, "xlm_macrosheet.xls"), "wb").write(build_cfb(bof + bs + eof, "Workbook"))
     out.append("xlm_macrosheet.xls")
+
+    # 20a. .xls with a very hidden Excel 4.0 macro sheet that has formulas (EXEC, CHAR & "...", HALT) and the
+    #      built-in name Auto_Open: the module decodes the formulas for the objects report
+    def biff(t, body):
+        return struct.pack("<HH", t, len(body)) + body
+    def frm(row, col, rgce):
+        return biff(0x0006, struct.pack("<HHH", row, col, 0) + bytes(8) + struct.pack("<HI", 0, 0) +
+                    struct.pack("<H", len(rgce)) + rgce)
+    def pstr(t):
+        return b"\x17" + bytes([len(t), 0]) + t
+    cells = (frm(0, 0, pstr(b"cmd /c echo DocScan test") + b"\x42\x01" + struct.pack("<H", 110)) +       # EXEC
+             frm(1, 0, b"\x1e" + struct.pack("<H", 65) + b"\x41" + struct.pack("<H", 111) + pstr(b"BC") + b"\x08") +
+             frm(2, 0, b"\x42\x00" + struct.pack("<H", 54)))                                               # HALT()
+    name_rec = biff(0x0018, struct.pack("<HBBHHHBBBB", 0x0020, 0, 1, 0, 0, 0, 0, 0, 0, 0) + b"\x00\x01")
+    sheet_bof = struct.pack("<HH", 0x0809, 16) + struct.pack("<HHHHII", 0x0600, 0x0040, 0, 0, 0, 0)
+    sname = b"Macro1"
+    head_len = len(bof) + len(name_rec) + 4 + 8 + len(sname) + len(eof)
+    bs2 = biff(0x0085, struct.pack("<IBB", head_len, 2, 0x01) + bytes([len(sname), 0]) + sname)
+    wb = bof + name_rec + bs2 + eof + sheet_bof + cells + eof
+    open(os.path.join(OUT, "xlm_formulas.xls"), "wb").write(build_cfb(wb, "Workbook"))
+    out.append("xlm_formulas.xls")
+
+    # 20b. DDE in legacy Office: a Word field 0x13 DDEAUTO ... 0x14 result 0x15 in the WordDocument text
+    #      (FIB wIdent 0xA5EC, not encrypted); the same field as UTF-16 text; an Excel DDE link
+    #      =cmd|'/c ...'!A0 = SUPBOOK with the virtual path "cmd" 0x03 "/c ..."; a clean .doc with a HYPERLINK field
+    fib = b"\xec\xa5" + bytes(30)
+    field = b'\x13 DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe "/k echo DocScan test" \x14x\x15'
+    open(os.path.join(OUT, "dde_auto.doc"), "wb").write(build_cfb(fib + b"text " + field + b" more", "WordDocument"))
+    out.append("dde_auto.doc")
+    wfield = '\x13 DDE "c:\\\\windows\\\\system32\\\\cmd.exe" "/c echo DocScan test" \x14x\x15'.encode("utf-16-le")
+    open(os.path.join(OUT, "dde_link_utf16.doc"), "wb").write(build_cfb(fib + "text ".encode("utf-16-le") + wfield, "WordDocument"))
+    out.append("dde_link_utf16.doc")
+    vp = b"cmd\x03/c echo DocScan test"
+    sb_body = struct.pack("<HH", 1, len(vp)) + b"\x00" + vp
+    sb = struct.pack("<HH", 0x01AE, len(sb_body)) + sb_body
+    open(os.path.join(OUT, "excel_dde.xls"), "wb").write(build_cfb(bof + sb + eof, "Workbook"))
+    out.append("excel_dde.xls")
+    hl = b'\x13 HYPERLINK "http://example.invalid/" \x14link\x15'
+    open(os.path.join(OUT, "fields_clean.doc"), "wb").write(build_cfb(fib + b"text " + hl, "WordDocument"))
+    out.append("fields_clean.doc")
+
+    # 20c. OneNote sections (.one): the section GUID, a file name as a UTF-16 string, a FileDataStoreObject
+    #      (guidHeader, cbLength u64, unused u32, reserved u64, data, guidFooter) with an HTA script; a clean one
+    #      with an image
+    one_hdr = bytes.fromhex("e4525c7b8cd8a74daeb15378d02996d3")
+    fds_hdr = bytes.fromhex("e716e3bd65261145a4c48d4d0b7a9eac")
+    fds_ftr = bytes.fromhex("22a7fb71790f0b4abb13899256426b24")
+
+    def one_section(name, data):
+        return (one_hdr + bytes(64) + name.encode("utf-16-le") + b"\0\0" + bytes(16) +
+                fds_hdr + struct.pack("<QIQ", len(data), 0, 0) + data + fds_ftr + bytes(32))
+    hta = (b'<html><head><hta:application id="x"/><script language="VBScript">'
+           b'CreateObject("WScript.Shell").Run "cmd /c echo DocScan test"</script></head></html>')
+    open(os.path.join(OUT, "onenote_hta.one"), "wb").write(one_section("invoice.hta", hta))
+    out.append("onenote_hta.one")
+    png = b"\x89PNG\r\n\x1a\n" + bytes(64)
+    open(os.path.join(OUT, "onenote_clean.one"), "wb").write(one_section("photo.png", png))
+    out.append("onenote_clean.one")
     return out
 
 # ---------- VBA projects shaped like real Excel ones (false-positive regression) ----------
@@ -617,6 +797,199 @@ def write_zip(name, members, encrypted=False):
         open(p, "wb").write(bytes(b))
     return name
 
+def iso9660(files):
+    """Minimal ISO 9660 image: sectors 0-15 empty, primary volume descriptor (16), terminator (17), root
+    directory (18), file data from sector 19. Enough for the scanner (no path table)."""
+    bs = 2048
+    def rec(lba, size, name, is_dir):
+        n = len(name)
+        r = struct.pack("<BB", 0, 0) + struct.pack("<I", lba) + struct.pack(">I", lba) + \
+            struct.pack("<I", size) + struct.pack(">I", size) + bytes(7) + bytes([2 if is_dir else 0, 0, 0]) + \
+            struct.pack("<H", 1) + struct.pack(">H", 1) + bytes([n]) + name
+        if len(r) % 2:
+            r += b"\0"
+        return bytes([len(r)]) + r[1:]
+    lba = 19
+    entries, blobs = [], b""
+    for name, data in files.items():
+        entries.append(rec(lba, len(data), name.encode() + b";1", False))
+        sec = (len(data) + bs - 1) // bs
+        blobs += data + bytes(sec * bs - len(data))
+        lba += sec
+    root = rec(18, bs, b"\0", True) + rec(18, bs, b"\1", True) + b"".join(entries)
+    root += bytes(bs - len(root))
+    pvd = bytearray(bs)
+    pvd[0:6] = b"\x01CD001"
+    pvd[6] = 1
+    pvd[128:132] = struct.pack("<H", bs) + struct.pack(">H", bs)
+    pvd[156:156 + 34] = rec(18, bs, b"\0", True)
+    term = b"\xffCD001\x01" + bytes(bs - 7)
+    return bytes(16 * bs) + bytes(pvd) + term + root + blobs
+
+
+
+# Excel's built-in default password: a workbook "encrypted" with it opens without a prompt (public, not a secret)
+EXCEL_DEFAULT_PW = "Velvet" + "Sweatshop"
+
+def xls_rc4_cryptoapi(records_after, password=EXCEL_DEFAULT_PW, salt=bytes(range(16)), verifier=b"DocScanVerifier!"):
+    """BIFF8 Workbook stream: BOF + FILEPASS (RC4 CryptoAPI 4.2, SHA-1, 128-bit) + records_after encrypted the way
+    Excel does it (record bodies, keystream by stream offset, re-keyed every 1024 bytes; BOUNDSHEET position clear)."""
+    import hashlib
+    def rc4(key):
+        s, j = list(range(256)), 0
+        for i in range(256):
+            j = (j + s[i] + key[i % len(key)]) & 255
+            s[i], s[j] = s[j], s[i]
+        i = j = 0
+        while True:
+            i = (i + 1) & 255
+            j = (j + s[i]) & 255
+            s[i], s[j] = s[j], s[i]
+            yield s[(s[i] + s[j]) & 255]
+    pw = password.encode("utf-16-le")
+    h0 = hashlib.sha1(salt + pw).digest()
+    key = lambda b: hashlib.sha1(h0 + struct.pack("<I", b)).digest()[:16]
+    ks = rc4(key(0))
+    enc_ver = bytes(c ^ next(ks) for c in verifier)
+    enc_hash = bytes(c ^ next(ks) for c in hashlib.sha1(verifier).digest())
+    csp = "\0".encode("utf-16-le")
+    header = struct.pack("<IIIIIIII", 0x24, 0, 0x6801, 0x8004, 128, 1, 0, 0) + csp
+    fp_body = struct.pack("<HHHII", 1, 4, 2, 0x24, len(header)) + header + \
+        struct.pack("<I", 16) + salt + enc_ver + struct.pack("<I", 20) + enc_hash
+    bof = struct.pack("<HH", 0x0809, 16) + struct.pack("<HHHHII", 0x0600, 0x0005, 0, 0, 0, 0)
+    stream = bytearray(bof + struct.pack("<HH", 0x002F, len(fp_body)) + fp_body)
+    for t, body in records_after:
+        stream += struct.pack("<HH", t, len(body))
+        start = len(stream)
+        out = bytearray(body)
+        skip = 4 if t == 0x0085 else 0
+        for k in range(skip, len(out)):
+            pos = start + k
+            g = rc4(key(pos // 1024))
+            for _ in range(pos % 1024):
+                next(g)
+            out[k] ^= next(g)
+        stream += out
+    return bytes(stream)
+
+
+
+def ooxml_agile(package, password=EXCEL_DEFAULT_PW):
+    """ECMA-376 Agile encryption (AES-256-CBC, SHA-512, spinCount 100000) of an OOXML package into a CFB with
+    EncryptionInfo + EncryptedPackage, as Excel writes it (no data-integrity HMAC check needed to open it)."""
+    import hashlib, base64
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+    def aes(key, iv, data):
+        e = Cipher(algorithms.AES(key), modes.CBC(iv)).encryptor()
+        return e.update(data) + e.finalize()
+    kd_salt, ke_salt = bytes(range(16, 32)), bytes(range(32, 48))
+    secret, vin = bytes(range(64, 96)), bytes(range(96, 112))
+    h = hashlib.sha512(ke_salt + password.encode("utf-16-le")).digest()
+    for i in range(100000):
+        h = hashlib.sha512(struct.pack("<I", i) + h).digest()
+    key = lambda bk: hashlib.sha512(h + bk).digest()[:32]
+    evhi = aes(key(bytes.fromhex("fea7d2763b4b9e79")), ke_salt, vin)
+    evhv = aes(key(bytes.fromhex("d7aa0f6d3061344e")), ke_salt, hashlib.sha512(vin).digest())
+    ekv = aes(key(bytes.fromhex("146e0be7abacd0d6")), ke_salt, secret)
+    pkg = struct.pack("<Q", len(package))
+    for seg, off in enumerate(range(0, len(package), 4096)):
+        chunk = package[off:off + 4096]
+        chunk += bytes((-len(chunk)) % 16)
+        iv = hashlib.sha512(kd_salt + struct.pack("<I", seg)).digest()[:16]
+        pkg += aes(secret, iv, chunk)
+    while len(pkg) < 4104:  # past the mini-stream cutoff, still 8 + 16 * k bytes (ciphertext blocks)
+        pkg += bytes(16)
+    b = lambda x: base64.b64encode(x).decode()
+    xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n'
+           '<encryption xmlns="http://schemas.microsoft.com/office/2006/encryption" '
+           'xmlns:p="http://schemas.microsoft.com/office/2006/keyEncryptor/password">'
+           '<keyData saltSize="16" blockSize="16" keyBits="256" hashSize="64" cipherAlgorithm="AES" '
+           'cipherChaining="ChainingModeCBC" hashAlgorithm="SHA512" saltValue="%s"/>'
+           '<dataIntegrity encryptedHmacKey="%s" encryptedHmacValue="%s"/>'
+           '<keyEncryptors><keyEncryptor uri="http://schemas.microsoft.com/office/2006/keyEncryptor/password">'
+           '<p:encryptedKey spinCount="100000" saltSize="16" blockSize="16" keyBits="256" hashSize="64" '
+           'cipherAlgorithm="AES" cipherChaining="ChainingModeCBC" hashAlgorithm="SHA512" saltValue="%s" '
+           'encryptedVerifierHashInput="%s" encryptedVerifierHashValue="%s" encryptedKeyValue="%s"/>'
+           '</keyEncryptor></keyEncryptors></encryption>'
+           % (b(kd_salt), b(bytes(64)), b(bytes(64)), b(ke_salt), b(evhi), b(evhv), b(ekv)))
+    info = struct.pack("<HHI", 4, 4, 0x40) + xml.encode()
+    info += b" " * max(0, 4100 - len(info))  # past the mini-stream cutoff without NUL padding (XML allows spaces)
+    return build_cfb_multi([("EncryptionInfo", info), ("EncryptedPackage", pkg)])
+
+def gen_encrypted():
+    """Encrypted documents that open without a password, made by independent tools where possible:
+    PDF - PyMuPDF (empty user password: RC4-128, AES-128, AES-256; one with a user password);
+    xlsx - Agile (above; checked against msoffcrypto), xls - RC4 CryptoAPI (above; key checked against msoffcrypto),
+    both with Excel's default password VelvetSweatshop."""
+    out = []
+    vp = b"cmd\x03/c echo DocScan test"
+    wb = xls_rc4_cryptoapi([(0x01AE, struct.pack("<HH", 1, len(vp)) + b"\x00" + vp), (0x000A, b"")])
+    open(os.path.join(OUT, "encrypted_default_dde.xls"), "wb").write(build_cfb(wb, "Workbook"))
+    out.append("encrypted_default_dde.xls")
+    try:
+        src = open(os.path.join(OUT, "excel_dde_formula.xlsx"), "rb").read()
+        open(os.path.join(OUT, "encrypted_default_dde.xlsx"), "wb").write(ooxml_agile(src))
+        out.append("encrypted_default_dde.xlsx")
+    except Exception as e:
+        print("skip encrypted xlsx (cryptography):", e)
+    try:
+        import fitz
+        js = b"var n = 'invoice.pdf'; this.exportDataObject({cName: n, nLaunch: 2});"
+        data = zlib.compress(js)
+        def pdf_doc(objs):
+            b = b"%PDF-1.7\n"
+            for num, body in objs:
+                b += b"%d 0 obj\n" % num + body + b"\nendobj\n"
+            return b + b"trailer\n<</Root 1 0 R>>\n%%EOF\n"
+        base = pdf_doc([(1, b"<</Type/Catalog/Pages 2 0 R/OpenAction 4 0 R>>"), (2, b"<</Type/Pages/Kids[3 0 R]/Count 1>>"),
+                        (3, b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>"), (4, b"<</S/JavaScript/JS 5 0 R>>"),
+                        (5, b"<</Filter/FlateDecode/Length %d>>\nstream\n" % len(data) + data + b"\nendstream")])
+        strjs = pdf_doc([(1, b"<</Type/Catalog/Pages 2 0 R/OpenAction<</S/JavaScript/JS(this.exportDataObject\\({cName: 'x', nLaunch: 2}\\);)>>>>"),
+                         (2, b"<</Type/Pages/Kids[3 0 R]/Count 1>>"), (3, b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>")])
+        for name, src, enc, upw in [("pdf_enc_rc4.pdf", strjs, fitz.PDF_ENCRYPT_RC4_128, ""),
+                                    ("pdf_enc_aes128.pdf", base, fitz.PDF_ENCRYPT_AES_128, ""),
+                                    ("pdf_enc_aes256.pdf", base, fitz.PDF_ENCRYPT_AES_256, ""),
+                                    ("pdf_enc_userpw.pdf", base, fitz.PDF_ENCRYPT_AES_256, "secret")]:
+            d = fitz.open("pdf", src)
+            d.save(os.path.join(OUT, name), encryption=enc, owner_pw="owner-pass", user_pw=upw, permissions=-1)
+            out.append(name)
+    except Exception as e:
+        print("skip encrypted PDFs (PyMuPDF):", e)
+    return out
+
+def rar7z_pack(tool, name, files, args=()):
+    """files {name: bytes} -> OUT/name made by `rar` (RAR 5) or `7z`; None when the tool is missing."""
+    import shutil, subprocess, tempfile
+    exe = shutil.which(tool)
+    if exe is None:
+        print("skip %s (no %s)" % (name, tool))
+        return None
+    dst = os.path.join(OUT, name)
+    if os.path.exists(dst):
+        os.remove(dst)
+    with tempfile.TemporaryDirectory() as td:
+        for fn, data in files.items():
+            open(os.path.join(td, fn), "wb").write(data)
+        cmd = [exe, "a", "-idq", "-ma5", "-ep1"] if tool == "rar" else [exe, "a", "-bd", "-bso0"]
+        subprocess.run(cmd + list(args) + [dst] + [os.path.join(td, fn) for fn in files], check=True, cwd=td)
+    return name
+
+def gen_rar7z(phish, docm, report, readme, lnk):
+    out = []
+    for r in [rar7z_pack("rar", "archive_lnk.rar", phish),
+              rar7z_pack("7z", "archive_docm.7z", {"Rakhunok_2026.docm": docm, "readme.txt": readme}, ["-m0=lzma2"]),
+              rar7z_pack("7z", "archive_clean.7z", {"report.xls": report, "readme.txt": readme}),
+              rar7z_pack("rar", "archive_encrypted.rar", {"documents.txt": readme}, ["-hpinfected"])]:
+        if r:
+            out.append(r)
+    inner = rar7z_pack("7z", "_inner.7z", {"Invoice_2026.pdf.lnk": lnk})
+    if inner:
+        p = os.path.join(OUT, inner)
+        data = open(p, "rb").read()
+        os.remove(p)
+        out.append(write_zip("archive_nested_7z.zip", {"documents.7z": data, "readme.txt": readme}))
+    return out
+
 def gen_archives():
     out = []
     gen = OUT
@@ -628,6 +1001,20 @@ def gen_archives():
     out.append(write_zip("archive_docm.zip", {"Rakhunok_2026.docm": docm, "readme.txt": readme}))
     # 32. a shortcut with a double extension inside an archive (classic phishing) -> HIGH (ARCHIVE_SCRIPT)
     out.append(write_zip("archive_lnk.zip", {"Invoice_2026.pdf.lnk": lnk}))
+    # 32b. the same shortcut one level deeper (a zip inside the zip) -> HIGH: nested archives are opened
+    inner = io.BytesIO()
+    with zipfile.ZipFile(inner, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("Invoice_2026.pdf.lnk", lnk)
+    out.append(write_zip("archive_nested.zip", {"documents.zip": inner.getvalue(), "readme.txt": readme}))
+    # 32c. ISO 9660 images: a shortcut + a macro document -> HIGH (quarantine of the image); a clean one
+    open(os.path.join(gen, "image_lnk.iso"), "wb").write(iso9660({"INVOICE_2026.PDF.LNK": lnk, "RAKHUNOK.DOCM": docm}))
+    out.append("image_lnk.iso")
+    open(os.path.join(gen, "image_clean.iso"), "wb").write(iso9660({"README.TXT": readme}))
+    out.append("image_clean.iso")
+    # 32d. RAR and 7z (the module opens them with the vendored libarchive): the same shortcut + macro document in
+    # a RAR 5 and in a 7z -> HIGH; a clean 7z -> INFO; a RAR with encrypted headers (no names) -> INFO
+    # (ARCHIVE_ENCRYPTED); a 7z inside a zip -> HIGH (nested). Made with the rar / 7z tools; skipped without them.
+    out += gen_rar7z({"Invoice_2026.pdf.lnk": lnk, "Rakhunok_2026.docm": docm}, docm, report, readme, lnk)
     # 33. a program inside an archive -> MEDIUM (ARCHIVE_EXECUTABLE); the "exe" is a text stub
     out.append(write_zip("archive_exe.zip", {"setup.exe": b"MZ DocScan inert stub, not a program\r\n", "readme.txt": readme}))
     # 34. an ordinary archive with a business report (PivotTable macro) -> INFO

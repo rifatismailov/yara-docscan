@@ -2,13 +2,15 @@ package main
 
 // Що DocScan знайшов у документі (сторінка «Запис»): блок docscan запису виявлення (знахідки з поясненнями, докази — віддалений шаблон,
 // DDE, підозрілі місця VBA, ціль ярлика, документи в архіві; правила YARA з описами і місцем спрацювання), код
-// макросів зі сховища watcher-а (<DataDir>\macros\<sha256 документа>.vba.txt) з підсвіченими підозрілими рядками.
-// Сторінки «Макроси» і «Код макросів». Лише читання. Опис: docscan-project/DOCSCAN.md#web.
+// макросів і звіт про активний вміст зі сховища watcher-а (<DataDir>\macros\<sha256 документа>.vba.txt і
+// .objects.txt) з підсвіченими підозрілими рядками. Сторінки «Об'єкти» і «Об'єкти документа». Лише читання.
+// Опис: docscan-project/DOCSCAN.md#web.
 
 import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -69,22 +71,22 @@ type ruleHit struct{ Rule, Where, Desc string }
 
 // docView — для сторінки запису.
 type docView struct {
-	Ftype     string
-	Findings  []finding
-	Evidence  []evidence
-	Rules     []ruleHit
-	MacroSHA  string // є код макросів у сховищі
-	MacroSize int64
-	Critical  string
+	Ftype    string
+	Findings []finding
+	Evidence []evidence
+	Rules    []ruleHit
+	ObjSHA   string // є код макросів або звіт про об'єкти у сховищі
+	Critical string
 }
 
 var evidenceLabel = map[string]string{
-	"template_url": "віддалений шаблон (завантажується при відкритті)",
-	"dde_command":  "DDE-команда (запуск програми з документа)",
-	"vba_evidence": "підозрілі місця в коді макросів",
-	"lnk_target":   "ярлик веде на",
-	"lnk_args":     "аргументи ярлика",
-	"archive_docs": "документи в архіві",
+	"template_url":      "віддалений шаблон (завантажується при відкритті)",
+	"dde_command":       "DDE-команда (запуск програми з документа)",
+	"vba_evidence":      "підозрілі місця в коді макросів",
+	"lnk_target":        "ярлик веде на",
+	"lnk_args":          "аргументи ярлика",
+	"archive_docs":      "документи в архіві",
+	"pdf_launch_target": "PDF /Launch запускає",
 }
 
 func (s *server) docView(line []byte) *docView {
@@ -163,8 +165,8 @@ func (s *server) docView(line []byte) *docView {
 	}
 	sha := strings.ToLower(x.DocFile.Sha256)
 	if shaRe.MatchString(sha) {
-		if st, err := os.Stat(filepath.Join(s.p.macroDir(), sha+".vba.txt")); err == nil {
-			v.MacroSHA, v.MacroSize = sha, st.Size()
+		if fileExists(filepath.Join(s.p.macroDir(), sha+vbaSuffix)) || fileExists(filepath.Join(s.p.macroDir(), sha+objectsSuffix)) {
+			v.ObjSHA = sha
 		}
 	}
 	if c := x.Critical; c != nil && c.Queued {
@@ -173,13 +175,19 @@ func (s *server) docView(line []byte) *docView {
 			v.Critical = "так"
 		}
 	}
-	if v.Ftype == "" && len(v.Findings) == 0 && len(v.Evidence) == 0 && len(v.Rules) == 0 && v.MacroSHA == "" && v.Critical == "" {
+	if v.Ftype == "" && len(v.Findings) == 0 && len(v.Evidence) == 0 && len(v.Rules) == 0 && v.ObjSHA == "" && v.Critical == "" {
 		return nil
 	}
 	return v
 }
 
-// ---------------------------------------------------------------- код макросів
+// ---------------------------------------------------------------- об'єкти документа
+
+const (
+	vbaSuffix     = ".vba.txt"     // код макросів (watcher: --docscan-extract)
+	objectsSuffix = ".objects.txt" // звіт про активний вміст (watcher: --docscan-objects), розділи "### <вид>: <назва>"
+	objectsShown  = 2 << 20        // показуємо перші 2 МБ кожного файлу
+)
 
 // suspicious — що підсвічувати в коді VBA (автозапуск, запуск програм, мережа, файли, обфускація, WinAPI).
 var suspicious = regexp.MustCompile(`(?i)\b(auto_?open|auto_?close|autoexec|document_open|document_close|workbook_open|workbook_activate|` +
@@ -190,57 +198,153 @@ var suspicious = regexp.MustCompile(`(?i)\b(auto_?open|auto_?close|autoexec|docu
 	`chrw?b?\s*\(|strreverse|base64|frombase64string|` +
 	`declare\s+(ptrsafe\s+)?(function|sub)|lib\s+"|virtualalloc|rtlmovememory|createthread)\b`)
 
+// suspiciousObj — те саме для решти об'єктів: JS у PDF, ярлики, DDE, формули XLM, посилання.
+var suspiciousObj = regexp.MustCompile(`(?i)(\beval\s*\(|\bunescape\s*\(|fromcharcode|launchurl|exportdataobject|importdataobject|` +
+	`submitform|getannots|util\.printf|collab\.|geticon|media\.newplayer|https?://|\\\\[a-z0-9._-]+\\|` +
+	`\b(powershell|cmd|mshta|rundll32|regsvr32|certutil|bitsadmin|wscript|cscript)(\.exe)?\b|` +
+	`-enc(odedcommand)?\b|\biex\b|downloadstring|downloadfile|\b(exec|call|register)\s*\(|\.(exe|ps1|vbs|js|hta|scr|bat)\b)`)
+
+// objKinds — підписи видів об'єктів (розділи звіту): повний і короткий (тег у списку).
+var objKinds = map[string][2]string{
+	"vba":          {"Код макросів VBA", "VBA"},
+	"pdf-js":       {"JavaScript у PDF (і в XFA-формі)", "JS у PDF"},
+	"pdf-launch":   {"PDF /Launch — запуск програми", "Launch"},
+	"pdf-embedded": {"Файл, вбудований у PDF", "файл у PDF"},
+	"pdf-uri":      {"Посилання в PDF", "посилання PDF"},
+	"lnk":          {"Ярлик", "ярлик"},
+	"dde":          {"DDE-поле (запуск програми з документа)", "DDE"},
+	"xlm":          {"Формули Excel 4.0 (XLM)", "XLM"},
+	"external":     {"Зовнішнє посилання", "посилання"},
+	"package":      {"OLE-пакет (вбудований файл)", "OLE-пакет"},
+	"embedded":     {"Вбудований OLE-об'єкт", "OLE-об'єкт"},
+	"activex":      {"Елемент ActiveX", "ActiveX"},
+	"equation":     {"Equation Editor", "Equation"},
+	"altchunk":     {"altChunk — імпортований документ", "altChunk"},
+	"archive":      {"Архів", "архів"},
+	"onenote":      {"Файл, вбудований в OneNote", "файл в OneNote"},
+	"encrypted":    {"Шифрування документа", "шифрування"},
+}
+
+func kindName(k string, short bool) string {
+	if n, ok := objKinds[k]; ok {
+		if short {
+			return n[1]
+		}
+		return n[0]
+	}
+	return k
+}
+
 type codeLine struct {
 	N    int
 	Text string
 	Hit  bool
 }
 
-type macroData struct {
+type objSection struct {
+	Kind, Name, Title string
+	Lines             []codeLine
+	Hits              int
+}
+
+// highlight — рядки тексту з позначкою підозрілих; words — лічильник збігів (для VBA).
+func highlight(text string, re *regexp.Regexp, words map[string]int) ([]codeLine, int) {
+	var lines []codeLine
+	hits := 0
+	for i, l := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
+		cl := codeLine{N: i + 1, Text: l}
+		if m := re.FindAllString(l, -1); m != nil {
+			cl.Hit = true
+			hits++
+			for _, w := range m {
+				if f := strings.Fields(w); words != nil && len(f) > 0 {
+					words[strings.ToLower(f[0])]++
+				}
+			}
+		}
+		lines = append(lines, cl)
+	}
+	return lines, hits
+}
+
+// readStored — файл сховища (перші objectsShown байт, без BOM, переводи рядків \n); "" — немає.
+func readStored(f string) (text string, truncated bool, st os.FileInfo) {
+	st, err := os.Stat(f)
+	if err != nil {
+		return "", false, nil
+	}
+	fh, err := os.Open(f)
+	if err != nil {
+		return "", false, nil
+	}
+	defer fh.Close()
+	b := make([]byte, objectsShown+1)
+	n, _ := io.ReadFull(fh, b)
+	b = b[:n]
+	if n > objectsShown {
+		b, truncated = b[:objectsShown], true
+	}
+	return strings.ReplaceAll(strings.TrimPrefix(string(b), "\ufeff"), "\r\n", "\n"), truncated, st
+}
+
+// parseObjects — розділи звіту "### <вид>: <назва>" (рядки "# ..." до першого розділу — заголовок файлу).
+func parseObjects(text string) []objSection {
+	var out []objSection
+	var body []string
+	flush := func() {
+		if len(out) > 0 && len(body) > 0 {
+			out[len(out)-1].Lines, out[len(out)-1].Hits = highlight(strings.Join(body, "\n"), suspiciousObj, nil)
+		}
+		body = nil
+	}
+	for _, l := range strings.Split(text, "\n") {
+		if h, ok := strings.CutPrefix(l, "### "); ok {
+			flush()
+			k, t, _ := strings.Cut(h, ": ")
+			out = append(out, objSection{Kind: k, Name: kindName(k, false), Title: t})
+		} else if len(out) > 0 {
+			if strings.HasPrefix(l, " ###") { // yara екранує так рядки вмісту, схожі на заголовок
+				l = l[1:]
+			}
+			body = append(body, l)
+		}
+	}
+	flush()
+	return out
+}
+
+type objData struct {
 	SHA      string
-	Size     int64
 	Time     time.Time
-	Lines    []codeLine
-	Hits     int
-	Words    []kv
+	Sections []objSection
+	Words    []kv // підозрілі слова в коді VBA
 	Truncate bool
 	Recs     []rec
 }
 
-func (s *server) macro(q *req) {
+func (s *server) object(q *req) {
 	sha := strings.ToLower(strings.TrimSpace(q.r.FormValue("sha")))
 	if !shaRe.MatchString(sha) {
-		s.render(q, "macro", "Макроси", errors.New("потрібен sha256 документа"))
+		s.render(q, "object", "Об'єкти", errors.New("потрібен sha256 документа"))
 		return
 	}
-	f := filepath.Join(s.p.macroDir(), sha+".vba.txt")
-	st, err := os.Stat(f)
-	if err != nil {
-		s.render(q, "macro", "Макроси", errors.New("коду макросів цього документа немає в "+s.p.macroDir()+" (зберігається 90 днів / до 500 МБ)"))
-		return
-	}
-	b, err := os.ReadFile(f)
-	if err != nil {
-		s.render(q, "macro", "Макроси", err)
-		return
-	}
-	d := macroData{SHA: sha, Size: st.Size(), Time: st.ModTime()}
-	const max = 2 << 20
-	if len(b) > max {
-		b, d.Truncate = b[:max], true
-	}
-	text := strings.ReplaceAll(strings.TrimPrefix(string(b), "\ufeff"), "\r\n", "\n")
+	d := objData{SHA: sha}
 	words := map[string]int{}
-	for i, l := range strings.Split(text, "\n") {
-		cl := codeLine{N: i + 1, Text: l}
-		if m := suspicious.FindAllString(l, -1); m != nil {
-			cl.Hit = true
-			d.Hits++
-			for _, w := range m {
-				words[strings.ToLower(strings.Fields(w)[0])]++
-			}
+	if text, tr, st := readStored(filepath.Join(s.p.macroDir(), sha+vbaSuffix)); st != nil {
+		sec := objSection{Kind: "vba", Name: kindName("vba", false), Title: mb(st.Size())}
+		sec.Lines, sec.Hits = highlight(text, suspicious, words)
+		d.Sections, d.Time, d.Truncate = append(d.Sections, sec), st.ModTime(), tr
+	}
+	if text, tr, st := readStored(filepath.Join(s.p.macroDir(), sha+objectsSuffix)); st != nil {
+		d.Sections = append(d.Sections, parseObjects(text)...)
+		d.Truncate = d.Truncate || tr
+		if st.ModTime().After(d.Time) {
+			d.Time = st.ModTime()
 		}
-		d.Lines = append(d.Lines, cl)
+	}
+	if len(d.Sections) == 0 {
+		s.render(q, "object", "Об'єкти", errors.New("об'єктів цього документа немає в "+s.p.macroDir()+" (зберігаються 90 днів / до 500 МБ)"))
+		return
 	}
 	for k, n := range words {
 		d.Words = append(d.Words, kv{k, n})
@@ -249,42 +353,73 @@ func (s *server) macro(q *req) {
 		return d.Words[i].N > d.Words[j].N || d.Words[i].N == d.Words[j].N && d.Words[i].K < d.Words[j].K
 	})
 	d.Recs, _ = s.readRecords(filter{verdict: "all", text: sha}, 0, 20)
-	s.render(q, "macro", "Код макросів", d)
+	s.render(q, "object", "Об'єкти документа", d)
 }
 
-type macroItem struct {
-	SHA  string
-	Size int64
-	Time time.Time
-	Rec  *rec
+type objItem struct {
+	SHA   string
+	Size  int64
+	Time  time.Time
+	Kinds []string
+	Rec   *rec
 }
 
-func (s *server) macros(q *req) {
+const objListMax = 500
+
+func (s *server) objects(q *req) {
 	ents, _ := os.ReadDir(s.p.macroDir())
+	by := map[string]*objItem{}
+	var items []*objItem
+	for _, e := range ents {
+		n := e.Name()
+		sha, kind := strings.TrimSuffix(n, vbaSuffix), "vba"
+		if sha == n {
+			sha, kind = strings.TrimSuffix(n, objectsSuffix), ""
+		}
+		st, err := e.Info()
+		if e.IsDir() || sha == n || !shaRe.MatchString(sha) || err != nil {
+			continue
+		}
+		it := by[sha]
+		if it == nil {
+			it = &objItem{SHA: sha}
+			by[sha] = it
+			items = append(items, it)
+		}
+		it.Size += st.Size()
+		if st.ModTime().After(it.Time) {
+			it.Time = st.ModTime()
+		}
+		if kind != "" {
+			it.Kinds = append([]string{kindName(kind, true)}, it.Kinds...)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Time.After(items[j].Time) })
+	if len(items) > objListMax {
+		items = items[:objListMax]
+	}
 	recs, _ := s.readRecords(filter{verdict: "all"}, 0, maxScan)
 	bySHA := map[string]*rec{}
 	for i := range recs {
-		k := strings.ToLower(recs[i].SHA)
-		if _, ok := bySHA[k]; !ok && k != "" {
+		if k := strings.ToLower(recs[i].SHA); k != "" && bySHA[k] == nil {
 			bySHA[k] = &recs[i]
 		}
 	}
-	var items []macroItem
-	for _, e := range ents {
-		n := e.Name()
-		sha := strings.TrimSuffix(n, ".vba.txt")
-		if e.IsDir() || !strings.HasSuffix(n, ".vba.txt") || !shaRe.MatchString(sha) {
-			continue
+	for _, it := range items {
+		it.Rec = bySHA[it.SHA]
+		if text, _, st := readStored(filepath.Join(s.p.macroDir(), it.SHA+objectsSuffix)); st != nil {
+			seen := map[string]bool{}
+			for _, sec := range parseObjects(text) {
+				if n := kindName(sec.Kind, true); !seen[n] {
+					seen[n] = true
+					it.Kinds = append(it.Kinds, n)
+				}
+			}
 		}
-		st, err := e.Info()
-		if err != nil {
-			continue
-		}
-		items = append(items, macroItem{SHA: sha, Size: st.Size(), Time: st.ModTime(), Rec: bySHA[sha]})
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Time.After(items[j].Time) })
-	s.render(q, "macros", "Макроси", struct {
-		Items []macroItem
+	s.render(q, "objects", "Об'єкти", struct {
+		Items []*objItem
 		Dir   string
-	}{items, s.p.macroDir()})
+		Max   int
+	}{items, s.p.macroDir(), objListMax})
 }

@@ -10,7 +10,7 @@
     <div class="grp">огляд</div>
     <a href="/" {{if eq .Path "/"}}class="on"{{end}}>▣ Стан</a>
     <a href="/detections" {{if or (eq .Path "/detections") (eq .Path "/record")}}class="on"{{end}}>⚠ Виявлення</a>
-    <a href="/macros" {{if hasPrefix .Path "/macro"}}class="on"{{end}}>{ } Макроси</a>
+    <a href="/objects" {{if hasPrefix .Path "/object"}}class="on"{{end}}>{ } Об'єкти</a>
     <a href="/logs" {{if eq .Path "/logs"}}class="on"{{end}}>☰ Журнали</a>
     <div class="grp">керування</div>
     <a href="/scan" {{if hasPrefix .Path "/scan"}}class="on"{{end}}>◎ Сканування</a>

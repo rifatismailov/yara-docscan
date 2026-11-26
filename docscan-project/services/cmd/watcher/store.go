@@ -156,6 +156,37 @@ func (w *Watcher) saveMacro(sha string, r *Record, ds *dsResult, tmp string) *Ma
 	return &MacroInfo{File: dst, Size: st.Size()}
 }
 
+// ---- objects report: <MacroDir>\<document sha256>.objects.txt, next to the macro code (same retention) ----
+// What yara64 --docscan-objects wrote: sections "### <kind>: <title>" (PDF JavaScript, /Launch, shortcut target,
+// DDE fields, Excel 4.0 formulas, external links, embedded objects ...). Header lines "# ..." like the macro file.
+// Kept on this PC only (the web page "Objects" shows it); not uploaded.
+
+func (w *Watcher) saveObjects(sha string, r *Record, ds *dsResult, tmp string) {
+	if tmp == "" {
+		return
+	}
+	defer os.Remove(tmp)
+	raw, err := os.ReadFile(tmp)
+	if err != nil || len(raw) == 0 || !reSha.MatchString(sha) {
+		return
+	}
+	dst := filepath.Join(w.c.MacroDir, sha+objectsSuffix)
+	w.macro.mu.Lock()
+	defer w.macro.mu.Unlock()
+	if exists(dst) {
+		return
+	}
+	var findings []string
+	if ds != nil {
+		findings = ds.Findings
+	}
+	hdr := "# DocScan objects\n# host: " + w.host + "\n# file: " + r.DocFile.Path + "\n# sha256: " + sha +
+		"\n# findings: " + strings.Join(findings, ", ") + "\n# saved: " + time.Now().Format("2006-01-02T15:04:05-07:00") + "\n\n"
+	os.WriteFile(dst, append([]byte(hdr), raw...), 0o600)
+}
+
+const objectsSuffix = ".objects.txt"
+
 // POST the stored file (header + code) to the collector, e.g. http://<server>:8080/
 func (w *Watcher) sendMacro(file string) bool {
 	if w.c.MacroUpload == "" {
@@ -209,8 +240,8 @@ func (w *Watcher) syncMacros() {
 	var files []fi
 	if ents, err := os.ReadDir(w.c.MacroDir); err == nil {
 		for _, e := range ents {
-			if !strings.HasSuffix(e.Name(), ".vba.txt") {
-				continue
+			if !strings.HasSuffix(e.Name(), ".vba.txt") && !strings.HasSuffix(e.Name(), objectsSuffix) {
+				continue // macro code and objects reports share the retention (days / MB)
 			}
 			if inf, err := e.Info(); err == nil && inf.Mode().IsRegular() {
 				files = append(files, fi{filepath.Join(w.c.MacroDir, e.Name()), e.Name(), inf.Size(), inf.ModTime()})
@@ -235,7 +266,9 @@ func (w *Watcher) syncMacros() {
 	// sent.txt keeps only the files that are still in the store
 	keep := map[string]bool{}
 	for _, f := range kept {
-		keep[strings.TrimSuffix(f.name, ".vba.txt")] = true
+		if strings.HasSuffix(f.name, ".vba.txt") {
+			keep[strings.TrimSuffix(f.name, ".vba.txt")] = true
+		}
 	}
 	w.macro.mu.Lock()
 	stale := false
@@ -252,6 +285,9 @@ func (w *Watcher) syncMacros() {
 	if w.c.MacroUpload != "" {
 		// one per second at most: the collector names files <ip>_<yyyyMMdd_HHmmss>.txt
 		for _, f := range kept {
+			if !strings.HasSuffix(f.name, ".vba.txt") {
+				continue // objects reports stay on this PC
+			}
 			w.macro.mu.Lock()
 			done := w.macro.sent[strings.TrimSuffix(f.name, ".vba.txt")]
 			w.macro.mu.Unlock()

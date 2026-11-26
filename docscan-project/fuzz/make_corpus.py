@@ -41,6 +41,10 @@ def main(dst, srcs):
             data = f.read_bytes()
         except OSError:
             continue
+        if data[:6] in (b"Rar!\x1a\x07", b"7z\xbc\xaf\x27\x1c"):  # RAR / 7z: module + parsers selector 4
+            put(mod, data)
+            put(par, bytes([SEL["ooxml"]]) + data)
+            continue
         if data[:4] not in (b"PK\x03\x04", b"\xd0\xcf\x11\xe0", b"{\\rt", b"%PDF", b"L\x00\x00\x00"):
             continue
         put(mod, data)
