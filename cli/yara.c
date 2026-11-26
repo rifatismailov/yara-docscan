@@ -50,6 +50,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #endif
 
 #include <ctype.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2685,6 +2686,101 @@ static void objrep_xlm(objrep* r, const char* x, size_t n)
   }
 }
 
+// what a carried file is, by its first bytes
+static const char* objrep_kind(const uint8_t* d, size_t n)
+{
+  if (n >= 2 && d[0] == 'M' && d[1] == 'Z')
+    return "program (MZ)";
+  if (n >= 4 && d[0] == 0x4C && d[1] == 0 && d[2] == 0 && d[3] == 0)
+    return "Windows shortcut (LNK)";
+  if (n >= 2 && d[0] == 'P' && d[1] == 'K')
+    return "ZIP / Office";
+  if (n >= 4 && d[0] == 0xD0 && d[1] == 0xCF && d[2] == 0x11 && d[3] == 0xE0)
+    return "OLE / Office 97-2003";
+  size_t look = n < 4096 ? n : 4096, text = 0;
+  for (size_t i = 0; i < look; i++)
+    text += d[i] == '\t' || d[i] == '\r' || d[i] == '\n' || d[i] >= 0x20;
+  return look > 0 && text * 100 >= look * 95 ? "text (script?)" : "data";
+}
+
+static void objrep_line(objrep* r, const char* fmt, ...)
+{
+  char line[1200];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(line, sizeof(line), fmt, ap);
+  va_end(ap);
+  objrep_body(r, line, strlen(line));
+}
+
+// a carried file: size and kind; a text one (script, HTML) shown, first 64 KB
+static void objrep_file(objrep* r, const char* d, size_t n)
+{
+  const char* kind = objrep_kind((const uint8_t*) d, n);
+  objrep_line(r, "%zu bytes, %s\n", n, kind);
+  if (strncmp(kind, "text", 4) == 0)
+    objrep_body(r, d, n < 65536 ? n : 65536);
+}
+
+// ASCII strings equal without regard to case (MSVC has no strcasecmp)
+static int objrep_ieq(const char* a, const char* b)
+{
+  for (; *a && *b; a++, b++)
+  {
+    char x = *a >= 'A' && *a <= 'Z' ? (char) (*a + 32) : *a;
+    char y = *b >= 'A' && *b <= 'Z' ? (char) (*b + 32) : *b;
+    if (x != y)
+      return 0;
+  }
+  return *a == *b;
+}
+
+// the data of part `name` (exact), or NULL
+static SIZED_STRING* objrep_part(YR_OBJECT* m, int np, const char* name)
+{
+  for (int i = 0; i < np; i++)
+  {
+    SIZED_STRING* nm = yr_object_get_string(m, "parts[%i].name", i);
+    if (nm != NULL && strcmp(nm->c_string, name) == 0)
+      return yr_object_get_string(m, "parts[%i].data", i);
+  }
+  return NULL;
+}
+
+// Equation Editor 3.0 data (an "Equation Native" stream, or an RTF object holding one): the font records of the
+// MTEF formula (tag 0x08, typeface, style, NUL-ended name). CVE-2017-11882 overflows EQNEDT32's 32-byte font
+// name buffer: a longer name (usually a command + the return address) is the exploit itself.
+static void objrep_equation(objrep* r, const uint8_t* d, size_t n)
+{
+  char line[400];
+  int fonts = 0, overflow = 0;
+  for (size_t i = 0; i + 4 < n && fonts < 8; i++)
+  {
+    if (d[i] != 0x08)
+      continue;
+    size_t a = i + 3, e = a;
+    while (e < n && e - a < 256 && d[e] != 0)
+      e++;
+    // a font name: NUL-ended, starts with 3 printable characters
+    if (e >= n || d[e] != 0 || e - a < 3 || d[a] < 0x20 || d[a + 1] < 0x20 || d[a + 2] < 0x20 || d[a] > 0x7E)
+      continue;
+    size_t k = (size_t) snprintf(line, sizeof(line), "font: \"");
+    for (size_t j = a; j < e && k + 6 < sizeof(line); j++)
+      k += (size_t) snprintf(line + k, sizeof(line) - k, d[j] >= 0x20 && d[j] < 0x7F ? "%c" : "\\x%02x", d[j]);
+    snprintf(line + k, sizeof(line) - k, "\" (%u bytes)%s\n", (unsigned) (e - a),
+             e - a > 32 ? "  <- longer than the 32-byte buffer of EQNEDT32: the CVE-2017-11882 overflow" : "");
+    objrep_body(r, line, strlen(line));
+    overflow |= e - a > 32;
+    fonts++;
+    i = e;
+  }
+  snprintf(line, sizeof(line), fonts == 0 ? "no font record found (%zu bytes of data)\n"
+                                          : overflow ? "%zu bytes: an overflowing font name - exploit\n"
+                                                     : "%zu bytes: ordinary font names - an old formula, no overflow seen\n",
+           n);
+  objrep_body(r, line, strlen(line));
+}
+
 static void docscan_objects_report(YR_OBJECT* m, objrep* r)
 {
   char title[600];
@@ -2711,6 +2807,7 @@ static void docscan_objects_report(YR_OBJECT* m, objrep* r)
       snprintf(title, sizeof(title), "%s (%lld bytes%s)", bang ? bang + 1 : nm->c_string, (long long) dt->length,
                pe ? ", program MZ" : "");
       objrep_head(r, "pdf-embedded", title);
+      objrep_file(r, dt->c_string, (size_t) dt->length);
     }
   }
   objrep_field(r, m, "pdf_launch_target", "pdf-launch", "program");
@@ -2727,9 +2824,7 @@ static void docscan_objects_report(YR_OBJECT* m, objrep* r)
     snprintf(title, sizeof(title), "%.*s (%lld bytes, %s)", bang ? (int) (bang - nm->c_string) : (int) nm->length,
              nm->c_string, (long long) dt->length, bang ? bang + 1 : "?");
     objrep_head(r, "onenote", title);
-    // scripts and HTML are text: shown (first 64 KB); programs and other binary data are not
-    if (bang && (strcmp(bang + 1, "script") == 0 || strcmp(bang + 1, "html") == 0))
-      objrep_body(r, dt->c_string, dt->length < 65536 ? (size_t) dt->length : 65536);
+    objrep_file(r, dt->c_string, (size_t) dt->length);  // scripts / HTML shown, binary described
   }
   objrep_field(r, m, "onenote_names", "onenote", "file names in the section");
 
@@ -2798,8 +2893,30 @@ static void docscan_objects_report(YR_OBJECT* m, objrep* r)
   {
     SIZED_STRING* nm = yr_object_get_string(m, "packages[%i].name", i);
     SIZED_STRING* src = yr_object_get_string(m, "packages[%i].source", i);
+    SIZED_STRING* path = yr_object_get_string(m, "packages[%i].path", i);
+    int64_t size = yr_object_get_integer(m, "packages[%i].size", i);
     snprintf(title, sizeof(title), "%s (%s)", nm ? nm->c_string : "?", src ? src->c_string : "?");
     objrep_head(r, "package", title);
+    char line[700];
+    if (path != NULL && path->length > 0)
+    {
+      snprintf(line, sizeof(line), "path: %s\n", path->c_string);
+      objrep_body(r, line, strlen(line));
+    }
+    if (size <= 0 || size == YR_UNDEFINED)
+    {
+      snprintf(line, sizeof(line), "no file inside: a link package - double click starts the path above\n");
+      objrep_body(r, line, strlen(line));
+      continue;
+    }
+    char pn[600];
+    snprintf(pn, sizeof(pn), "%s!%s", src ? src->c_string : "", nm ? nm->c_string : "");
+    SIZED_STRING* dt = objrep_part(m, np, pn);
+    const char* kind = dt != NULL ? objrep_kind((const uint8_t*) dt->c_string, (size_t) dt->length) : "?";
+    snprintf(line, sizeof(line), "file inside: %lld bytes, %s\n", (long long) size, kind);
+    objrep_body(r, line, strlen(line));
+    if (dt != NULL && strncmp(kind, "text", 4) == 0)  // a script: shown (first 64 KB)
+      objrep_body(r, dt->c_string, dt->length < 65536 ? (size_t) dt->length : 65536);
   }
   int nb = (int) yr_object_get_integer(m, "number_of_embedded");
   for (int i = 0; i >= 0 && i < nb && i < 1024; i++)
@@ -2811,40 +2928,133 @@ static void docscan_objects_report(YR_OBJECT* m, objrep* r)
     snprintf(title, sizeof(title), "%s (%lld bytes%s%s)", nm ? nm->c_string : "?",
              (long long) (sz == YR_UNDEFINED ? 0 : sz), pe ? ", program MZ" : "", lnk ? ", shortcut" : "");
     objrep_head(r, "embedded", title);
+    objrep_line(r, "%s%s\n", pe ? "holds a program (MZ ... PE)" : lnk ? "holds a Windows shortcut" : "OLE object",
+                pe || lnk ? " - runs when the object is opened" : "");
+    // what was taken out of it for the second scan: "<name>!<carried file>"
+    size_t nl = nm ? (size_t) nm->length : 0;
+    for (int k = 0; nl > 0 && k < np; k++)
+    {
+      SIZED_STRING* pn = yr_object_get_string(m, "parts[%i].name", k);
+      SIZED_STRING* pd = yr_object_get_string(m, "parts[%i].data", k);
+      if (pn == NULL || pd == NULL || (size_t) pn->length <= nl + 1 || strncmp(pn->c_string, nm->c_string, nl) != 0 ||
+          pn->c_string[nl] != '!')
+        continue;
+      objrep_line(r, "inside: %s - ", pn->c_string + nl + 1);
+      objrep_file(r, pd->c_string, (size_t) pd->length);
+    }
   }
   int na = (int) yr_object_get_integer(m, "number_of_activex");
   for (int i = 0; i >= 0 && i < na && i < 1024; i++)
   {
     SIZED_STRING* v = yr_object_get_string(m, "activex[%i]", i);
-    if (v != NULL && v->length > 0)
-      objrep_head(r, "activex", v->c_string);
+    if (v == NULL || v->length == 0)
+      continue;
+    static const struct { const char* clsid; const char* what; } known[] = {
+        {"{8856F961-340A-11D0-A96B-00C04FD705A2}", "Microsoft Web Browser (Shell.Explorer): opens a web page / runs script"},
+        {"{EAB22AC3-30C1-11CF-A7EB-0000C05BAE0B}", "Microsoft Web Browser (old Shell.Explorer.1)"},
+        {"{D27CDB6E-AE6D-11CF-96B8-444553540000}", "Adobe Flash Player (exploited in documents until 2020)"},
+        {"{6BF52A52-394A-11D3-B153-00C04F79FAA6}", "Windows Media Player"},
+        {"{0002E559-0000-0000-C000-000000000046}", "Office Web Components"},
+        {"{00024512-0000-0000-C000-000000000046}", "RefEdit control"},
+        {"{8BD21D10-EC42-11CE-9E0D-00AA006002F3}", "Forms 2.0 TextBox"},
+        {"{D7053240-CE69-11CD-A777-00DD01143C57}", "Forms 2.0 CommandButton"}};
+    objrep_head(r, "activex", v->c_string);
+    const char* what = strcmp(v->c_string, "ocx") == 0 ? "an ActiveX control (class not stored)" : "a control not in the list";
+    for (size_t k = 0; k < sizeof(known) / sizeof(known[0]); k++)
+      if (objrep_ieq(v->c_string, known[k].clsid))
+        what = known[k].what;
+    objrep_line(r, "%s\n", what);
   }
   int64_t eq = yr_object_get_integer(m, "equation_objects");
   if (eq > 0 && eq != YR_UNDEFINED)
   {
-    snprintf(title, sizeof(title), "%lld Equation Editor object(s)", (long long) eq);
-    objrep_head(r, "equation", title);
+    int shown = 0;
+    for (int i = 0; i < np; i++)
+    {
+      SIZED_STRING* nm = yr_object_get_string(m, "parts[%i].name", i);
+      SIZED_STRING* dt = yr_object_get_string(m, "parts[%i].data", i);
+      if (nm == NULL || dt == NULL)
+        continue;
+      size_t nl = (size_t) nm->length;
+      int native = nl >= 16 && strcmp(nm->c_string + nl - 16, "!Equation Native") == 0;
+      // an RTF object of class Equation (OLE1: version, format, class name length, class name)
+      int rtf = strncmp(nm->c_string, "rtf:objdata[", 12) == 0 && dt->length > 20 &&
+                memcmp(dt->c_string + 12, "Equation", 8) == 0;
+      if (!native && !rtf)
+        continue;
+      objrep_head(r, "equation", nm->c_string);
+      objrep_equation(r, (const uint8_t*) dt->c_string, (size_t) dt->length);
+      shown = 1;
+    }
+    if (!shown)
+    {
+      snprintf(title, sizeof(title), "%lld Equation Editor object(s), data not extracted", (long long) eq);
+      objrep_head(r, "equation", title);
+    }
   }
   int nc = (int) yr_object_get_integer(m, "number_of_altchunks");
   for (int i = 0; i >= 0 && i < nc && i < 1024; i++)
   {
     SIZED_STRING* v = yr_object_get_string(m, "altchunks[%i]", i);
-    if (v != NULL && v->length > 0)
-      objrep_head(r, "altchunk", v->c_string);
+    if (v == NULL || v->length == 0)
+      continue;
+    objrep_head(r, "altchunk", v->c_string);
+    objrep_line(r, "a whole document (RTF / HTML / MHT / docx) imported into this one when it opens\n");
+    // the part: Target is relative to word/ ("afchunk.rtf") or absolute ("/word/afchunk.mht")
+    char pn[600];
+    snprintf(pn, sizeof(pn), v->c_string[0] == '/' ? "%s" : "word/%s", v->c_string[0] == '/' ? v->c_string + 1 : v->c_string);
+    SIZED_STRING* dt = objrep_part(m, np, pn);
+    if (dt != NULL)
+      objrep_file(r, dt->c_string, (size_t) dt->length);
   }
 
   objrep_field(r, m, "archive_docs", "archive", "documents inside");
+  int nae = (int) yr_object_get_integer(m, "number_of_archive_entries");
+  if (nae > 0 && nae <= 1024)
+  {
+    int64_t enc = yr_object_get_integer(m, "archive_encrypted");
+    snprintf(title, sizeof(title), "%d file(s)%s%s", nae, enc > 0 ? ", password-protected: " : "",
+             enc > 0 ? "yes" : "");
+    objrep_head(r, "archive", title);
+    for (int i = 0; i < nae; i++)
+    {
+      SIZED_STRING* nm = yr_object_get_string(m, "archive_entries[%i].name", i);
+      int64_t sz = yr_object_get_integer(m, "archive_entries[%i].size", i);
+      int en = yr_object_get_integer(m, "archive_entries[%i].encrypted", i) == 1;
+      objrep_line(r, "%s  (%lld bytes%s)\n", nm ? nm->c_string : "?", (long long) (sz == YR_UNDEFINED ? 0 : sz),
+                  en ? ", password" : "");
+    }
+    if (yr_object_get_integer(m, "archive_truncated") == 1)
+      objrep_line(r, "... more files than listed\n");
+  }
+  else if (yr_object_get_integer(m, "archive_encrypted") > 0)
+  {
+    objrep_head(r, "archive", "encrypted headers");
+    objrep_line(r, "the file names are encrypted too (rar -hp / 7z -mhe): nothing inside can be read\n");
+  }
 
   // encryption: opened with a password that needs no typing, or not readable
   int64_t pe = yr_object_get_integer(m, "pdf_encrypted");
   if (pe == 1)
-    objrep_head(r, "encrypted", "PDF opened with the empty user password: its content is checked");
+  {
+    objrep_head(r, "encrypted", "PDF, empty user password");
+    objrep_line(r, "opens without asking (only an owner password): decrypted, its content is checked\n");
+  }
   else if (pe == 2)
-    objrep_head(r, "encrypted", "PDF needs a user password: its content is not read");
+  {
+    objrep_head(r, "encrypted", "PDF, user password");
+    objrep_line(r, "needs a password to open: its content is not read\n");
+  }
   if (yr_object_get_integer(m, "decrypted") == 1)
-    objrep_head(r, "encrypted", "opened with Excel's default password VelvetSweatshop: its content is checked");
+  {
+    objrep_head(r, "encrypted", "Office, default password");
+    objrep_line(r, "encrypted with Excel's built-in password VelvetSweatshop - opens without asking: decrypted, checked\n");
+  }
   else if (yr_object_get_integer(m, "encrypted") == 1)
-    objrep_head(r, "encrypted", "Office password: the content is not read");
+  {
+    objrep_head(r, "encrypted", "Office, password");
+    objrep_line(r, "needs a password to open: macros, links and objects inside are not read\n");
+  }
 }
 
 // CALLBACK_MSG_MODULE_IMPORTED: write (or, in the sandbox worker, hand to the broker) the objects report

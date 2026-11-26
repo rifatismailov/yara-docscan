@@ -121,6 +121,8 @@ begin_declarations
   begin_struct_array("packages");       // OLE Package (Ole10Native) payloads
     declare_string("name");             //   carried file name (label, else path base)
     declare_string("source");           //   embedding part, "ole" or "rtf"
+    declare_string("path");             //   source path stored in the package (a link package runs it)
+    declare_integer("size");            //   bytes of the embedded file, 0 = a link without a file
   end_struct_array("packages");
   declare_integer("number_of_packages");
   declare_integer("equation_objects");  // Equation Editor 3.0 objects
@@ -402,6 +404,8 @@ int module_load(
   {
     yr_set_string(r->packages[i].name, module_object, "packages[%i].name", i);
     yr_set_string(r->packages[i].source, module_object, "packages[%i].source", i);
+    yr_set_string(r->packages[i].path, module_object, "packages[%i].path", i);
+    yr_set_integer(r->packages[i].size, module_object, "packages[%i].size", i);
   }
   yr_set_integer(r->n_packages, module_object, "number_of_packages");
   yr_set_integer(r->equation_objects, module_object, "equation_objects");

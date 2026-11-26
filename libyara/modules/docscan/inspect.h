@@ -61,6 +61,8 @@ typedef struct
 {
   char name[256];    // file name carried by the OLE Package (label, else path)
   char source[192];  // where it was found: embedding part, "ole", "rtf"
+  char path[256];    // the source path stored in the package (what a link package starts on double click)
+  uint32_t size;     // bytes of the embedded file; 0 - no file inside (a package that links to path)
 } docscan_package_t;
 
 // A decompressed / decoded piece of the document for the second scan with the
