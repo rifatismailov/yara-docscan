@@ -2747,38 +2747,65 @@ static SIZED_STRING* objrep_part(YR_OBJECT* m, int np, const char* name)
   return NULL;
 }
 
-// Equation Editor 3.0 data (an "Equation Native" stream, or an RTF object holding one): the font records of the
-// MTEF formula (tag 0x08, typeface, style, NUL-ended name). CVE-2017-11882 overflows EQNEDT32's 32-byte font
-// name buffer: a longer name (usually a command + the return address) is the exploit itself.
-static void objrep_equation(objrep* r, const uint8_t* d, size_t n)
+// Equation Editor 3.0 data (an "Equation Native" stream, or an RTF object holding one). Shown: the class, the
+// formula header (EQNOLEFILEHDR: 28 bytes, then MTEF: version, platform, product) and its font records (tag 0x08,
+// typeface, style, NUL-ended name). CVE-2017-11882 overflows EQNEDT32's 32-byte font name buffer: a longer name
+// (a command + the return address) is the exploit itself; a formula without font records cannot carry it.
+static void objrep_equation(objrep* r, const uint8_t* d, size_t n, const char* cls)
 {
-  char line[400];
+  objrep_line(r, "class: %s - Equation Editor 3.0 (EQNEDT32, removed from Office in 2018)\n", cls);
+  // the formula: EQNOLEFILEHDR (cbHdr 0x1C, version 0x00020000), cbObject at +8, MTEF from +28
+  size_t a = 0, mn = 0;
+  for (size_t i = 0; i + 28 < n; i++)
+    if (d[i] == 0x1C && d[i + 1] == 0 && d[i + 2] == 0 && d[i + 3] == 0 && d[i + 4] == 2 && d[i + 5] == 0)
+    {
+      uint32_t cb = (uint32_t) d[i + 8] | (uint32_t) d[i + 9] << 8 | (uint32_t) d[i + 10] << 16 | (uint32_t) d[i + 11] << 24;
+      a = i + 28;
+      mn = cb <= n - a ? cb : n - a;
+      break;
+    }
+  if (mn >= 5)
+  {
+    static const char* plat[] = {"Mac", "Windows"};
+    static const char* prod[] = {"MathType", "Equation Editor"};
+    objrep_line(r, "formula: MTEF v%u, %s, %s %u.%u, %zu bytes\n", d[a], d[a + 1] < 2 ? plat[d[a + 1]] : "?",
+                d[a + 2] < 2 ? prod[d[a + 2]] : "?", d[a + 3], d[a + 4], mn);
+  }
+  else
+  {
+    objrep_line(r, "formula: header not found - the whole object (%zu bytes) is searched\n", n);
+    a = 0;
+    mn = n;
+  }
   int fonts = 0, overflow = 0;
-  for (size_t i = 0; i + 4 < n && fonts < 8; i++)
+  for (size_t i = a; i + 4 < a + mn && fonts < 8; i++)
   {
     if (d[i] != 0x08)
       continue;
-    size_t a = i + 3, e = a;
-    while (e < n && e - a < 256 && d[e] != 0)
+    size_t b = i + 3, e = b;
+    while (e < a + mn && e - b < 256 && d[e] != 0)
       e++;
-    // a font name: NUL-ended, starts with 3 printable characters
-    if (e >= n || d[e] != 0 || e - a < 3 || d[a] < 0x20 || d[a + 1] < 0x20 || d[a + 2] < 0x20 || d[a] > 0x7E)
+    // a font name: NUL-ended, at least 3 bytes (any bytes: an exploit's name is often pure shellcode)
+    if (e >= a + mn || d[e] != 0 || e - b < 3)
       continue;
-    size_t k = (size_t) snprintf(line, sizeof(line), "font: \"");
-    for (size_t j = a; j < e && k + 6 < sizeof(line); j++)
-      k += (size_t) snprintf(line + k, sizeof(line) - k, d[j] >= 0x20 && d[j] < 0x7F ? "%c" : "\\x%02x", d[j]);
-    snprintf(line + k, sizeof(line) - k, "\" (%u bytes)%s\n", (unsigned) (e - a),
-             e - a > 32 ? "  <- longer than the 32-byte buffer of EQNEDT32: the CVE-2017-11882 overflow" : "");
+    char line[400];
+    size_t k = (size_t) snprintf(line, sizeof(line), "font record: \"");
+    for (size_t q = b; q < e && k + 6 < sizeof(line); q++)
+      k += (size_t) snprintf(line + k, sizeof(line) - k, d[q] >= 0x20 && d[q] < 0x7F ? "%c" : "\\x%02x", d[q]);
+    snprintf(line + k, sizeof(line) - k, "\" (%u bytes)%s\n", (unsigned) (e - b),
+             e - b > 32 ? "  <- longer than the 32-byte buffer of EQNEDT32: the CVE-2017-11882 overflow" : "");
     objrep_body(r, line, strlen(line));
-    overflow |= e - a > 32;
+    overflow |= e - b > 32;
     fonts++;
     i = e;
   }
-  snprintf(line, sizeof(line), fonts == 0 ? "no font record found (%zu bytes of data)\n"
-                                          : overflow ? "%zu bytes: an overflowing font name - exploit\n"
-                                                     : "%zu bytes: ordinary font names - an old formula, no overflow seen\n",
-           n);
-  objrep_body(r, line, strlen(line));
+  if (fonts == 0)
+    objrep_line(r, "font records: none - the CVE-2017-11882 overflow needs one: an ordinary old formula, no exploit seen\n");
+  else if (overflow)
+    objrep_line(r, "conclusion: an overflowing font name - the CVE-2017-11882 exploit\n");
+  else
+    objrep_line(r, "conclusion: ordinary font names - an old formula, no overflow seen\n");
+  objrep_line(r, "verdict: HIGH all the same - the policy blocks every Equation Editor 3.0 object (DS_EQUATION_EDITOR)\n");
 }
 
 static void docscan_objects_report(YR_OBJECT* m, objrep* r)
@@ -2982,8 +3009,16 @@ static void docscan_objects_report(YR_OBJECT* m, objrep* r)
                 memcmp(dt->c_string + 12, "Equation", 8) == 0;
       if (!native && !rtf)
         continue;
+      // the class: an RTF object's OLE1 class name ("Equation.3"); an "Equation Native" stream is Equation.3
+      char cls[64] = "Equation.3";
+      if (rtf)
+      {
+        size_t cl = (size_t) (unsigned char) dt->c_string[8];
+        snprintf(cls, sizeof(cls), "%.*s", (int) (cl > 1 && cl < 40 && 12 + cl <= (size_t) dt->length ? cl - 1 : 10),
+                 dt->c_string + 12);
+      }
       objrep_head(r, "equation", nm->c_string);
-      objrep_equation(r, (const uint8_t*) dt->c_string, (size_t) dt->length);
+      objrep_equation(r, (const uint8_t*) dt->c_string, (size_t) dt->length, cls);
       shown = 1;
     }
     if (!shown)
