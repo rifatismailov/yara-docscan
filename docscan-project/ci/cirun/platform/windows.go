@@ -77,9 +77,14 @@ func (w *Windows) Prepare(ctx context.Context) error {
 		if m.Connection.Type != "winrm" {
 			return fmt.Errorf("%s: Windows over %q is not supported yet (winrm only)", m.Name, m.Connection.Type)
 		}
-		if !transport.Reachable(m.Connection) {
+		// 3 спроби: кандидати йдуть за перевагою (останній — робоча станція), тож короткий збій мережі не повинен
+		// відправити прогін далі по списку
+		if !transport.ReachableRetry(m.Connection, 3, 2*time.Second) {
 			tried = append(tried, m.Name+" ("+m.Connection.Host+")")
 			continue
+		}
+		if len(tried) > 0 {
+			w.report(Event{Platform: "windows", Kind: "note", Step: "not reachable, skipped: " + strings.Join(tried, ", ")})
 		}
 		t, err := transport.New(ctx, m.Connection, w.sec)
 		if err != nil {

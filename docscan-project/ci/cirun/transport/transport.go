@@ -60,3 +60,17 @@ func Reachable(c config.Connection) bool {
 	conn.Close()
 	return true
 }
+
+// ReachableRetry — Reachable до tries спроб з паузою pause: одна мить без мережі (Wi-Fi, VPN, машина щойно
+// прокинулась) не повинна відправити прогін на наступного кандидата у списку.
+func ReachableRetry(c config.Connection, tries int, pause time.Duration) bool {
+	for i := 0; i < tries; i++ {
+		if i > 0 {
+			time.Sleep(pause)
+		}
+		if Reachable(c) {
+			return true
+		}
+	}
+	return false
+}
