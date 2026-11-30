@@ -5,6 +5,7 @@ package main
 //	docscan-updater -CheckList white|black <файл>      перевірити файл тим самим кодом, що й watcher (install.ps1)
 //	docscan-updater -NewListKey -Out <org-lists.key>   ключ організації для підпису списків (listsign.go)
 //	docscan-updater -SignList <файл> -Kind white|black -Key <org-lists.key>   новий serial + <файл>.sig
+//	docscan-updater -MergeFeed <MalwareBazaar csv> -Into <blacklist.json>   хеші відомого шкідливого ПЗ (feed.go)
 
 import (
 	"fmt"
@@ -28,6 +29,8 @@ func listsCLI(args []string) (int, bool) {
 		return newListKeyCmd(args[1:]), true
 	case "-SignList":
 		return signListCmd(args[1:]), true
+	case "-MergeFeed":
+		return mergeFeedCmd(args[1:]), true
 	}
 	return 0, false
 }

@@ -3,7 +3,11 @@ package main
 // Усі файли й теки, з якими працює веб: <DataDir> (C:\ProgramData\DocScan) і <InstallDir> (C:\Program Files\DocScan).
 // Опис: docscan-project/DOCSCAN.md#web.
 
-import "path/filepath"
+import (
+	"path/filepath"
+
+	"docscan/services/pkg/osname"
+)
 
 type paths struct {
 	data, install string
@@ -47,4 +51,6 @@ func (p paths) listFile(kind string, local bool) string {
 // програма
 func (p paths) programVersion() string { return filepath.Join(p.install, "VERSION.txt") }
 func (p paths) rulesDir() string       { return filepath.Join(p.install, "rules") }
-func (p paths) updaterExe() string     { return filepath.Join(p.install, "updater", "docscan-updater.exe") }
+func (p paths) updaterExe() string {
+	return filepath.Join(p.install, "updater", osname.Exe("docscan-updater"))
+}

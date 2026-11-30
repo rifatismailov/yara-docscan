@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -148,6 +149,57 @@ func TestListsUpdate(t *testing.T) {
 	e.u.listsNext = time.Time{}
 	if w := e.u.listsTick(now); w != time.Hour {
 		t.Errorf("after an error the next check in %s, want 1h", w)
+	}
+}
+
+// a black list with hash feeds is far larger than the old 8 MB limit: installed; over maxListBytes: refused
+func TestListsBigFeed(t *testing.T) {
+	e, _ := newEnv(t, "https://unused.invalid/", "v1.0.0")
+	seed, pub, _ := manifest.NewSeed()
+	srv := &orgServer{files: map[string][]byte{}}
+	hs := httptest.NewServer(srv)
+	defer hs.Close()
+	e.u.cfg.Lists = Lists{URL: hs.URL + "/docscan/", CheckEveryHours: 24, PublicKeys: []string{pub}}
+	black := filepath.Join(e.u.dataDir, "lists", "blacklist.json")
+
+	feed := func(serial, n int) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, `{"schema":1,"serial":%d,"entries":[`+"\n", serial)
+		for i := 0; i < n; i++ {
+			if i > 0 {
+				b.WriteString(",\n")
+			}
+			fmt.Fprintf(&b, `{"sha256":"%064x","comment":"MalwareBazaar: AgentTesla (exe)","added":"2026-11-29","by":"malwarebazaar"}`, i+1)
+		}
+		b.WriteString("]}\n")
+		return b.String()
+	}
+	big := feed(1, 80000) // ~12 MB
+	if len(big) <= 8<<20 {
+		t.Fatalf("test list is only %d bytes", len(big))
+	}
+	d, s := signed(t, seed, big)
+	srv.put("blacklist.json", d)
+	srv.put("blacklist.json.sig", s)
+	if e.u.checkLists(time.Now()) {
+		t.Fatalf("a %d MB feed list rejected: %+v", len(big)>>20, e.records(t))
+	}
+	if b, _ := os.ReadFile(black); len(b) != len(big) {
+		t.Fatalf("blacklist.json not installed (%d of %d bytes)", len(b), len(big))
+	}
+
+	// over the limit: refused, the installed list stays
+	huge := big[:len(big)-3] + strings.Repeat(" ", maxListBytes-len(big)+10) + "]}\n"
+	huge = strings.Replace(huge, `"serial":1,`, `"serial":2,`, 1)
+	d, s = signed(t, seed, huge)
+	srv.put("blacklist.json", d)
+	srv.put("blacklist.json.sig", s)
+	e.u.lastErr = map[string]time.Time{}
+	if !e.u.checkLists(time.Now()) {
+		t.Fatal("a list over maxListBytes accepted")
+	}
+	if b, _ := os.ReadFile(black); len(b) != len(big) {
+		t.Fatal("the installed list was replaced by one over the limit")
 	}
 }
 

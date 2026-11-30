@@ -17,6 +17,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"crypto/sha256"
+	"docscan/services/pkg/osname"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -161,7 +162,7 @@ func stageRules(m *manifest.Manifest, pkg []byte, dir string) error {
 
 // compileRules — пробна компіляція так само, як її робить watcher (yarac64 + зовнішні змінні DocScan).
 func (u *Updater) compileRules(dir string) error {
-	yarac := filepath.Join(u.installDir, "bin", "yarac64.exe")
+	yarac := filepath.Join(u.installDir, "bin", osname.Yarac())
 	if u.compiler != nil {
 		return u.compiler(dir)
 	}
@@ -193,7 +194,7 @@ func (u *Updater) compileCritical(dir string) error {
 	if n == 0 {
 		return nil
 	}
-	yara := filepath.Join(u.installDir, "bin", "yara64.exe")
+	yara := filepath.Join(u.installDir, "bin", osname.Yara())
 	if !exists(yara) {
 		return fmt.Errorf("%s is missing (needed to check the critical rules)", yara)
 	}

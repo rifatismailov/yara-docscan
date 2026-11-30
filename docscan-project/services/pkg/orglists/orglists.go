@@ -43,6 +43,48 @@ type List struct {
 	Serial      int64   `json:"serial,omitempty"`
 	Description string  `json:"description,omitempty"`
 	Entries     []Entry `json:"entries"`
+
+	// the sha256 index (built on first use): a feed of known malware adds hundreds of thousands of hash entries,
+	// looked up for every file - a scan of them all would slow every check down
+	idxOnce  sync.Once
+	shaOnly  map[string]int // sha256 -> the first entry that has only this sha256
+	shaMixed []int          // entries with a sha256 and a path / lnk_target (all their fields must match), in order
+}
+
+func (l *List) shaIndex() {
+	l.idxOnce.Do(func() {
+		l.shaOnly = make(map[string]int)
+		for i := range l.Entries {
+			e := &l.Entries[i]
+			switch {
+			case e.SHA256 == "":
+			case e.Path == "" && e.LnkTarget == "":
+				if _, ok := l.shaOnly[e.SHA256]; !ok {
+					l.shaOnly[e.SHA256] = i
+				}
+			default:
+				l.shaMixed = append(l.shaMixed, i)
+			}
+		}
+	})
+}
+
+// blockBySHA — the first black entry (in list order) with a sha256 that the file matches, or -1
+func (l *List) blockBySHA(f File, target *string) int {
+	l.shaIndex()
+	best := -1
+	if i, ok := l.shaOnly[strings.ToLower(f.SHA256)]; ok && f.SHA256 != "" {
+		best = i
+	}
+	for _, i := range l.shaMixed {
+		if best >= 0 && i > best {
+			break
+		}
+		if l.Entries[i].Match(f, target) {
+			return i
+		}
+	}
+	return best
 }
 
 // Entry — один запис списку.
@@ -229,6 +271,15 @@ func SweepCandidate(white, black *List, p string) bool {
 	return true
 }
 
+// feedSources — "by" записів, які додає стрічка відомого шкідливого ПЗ (Anthophila_Hive: MalwareBazaar, ThreatFox,
+// URLhaus, ClamAV). Таких записів у чорному списку сотні тисяч: веб показує їх підсумком і пошуком, не таблицею.
+var feedSources = map[string]bool{"malwarebazaar": true, "threatfox": true, "urlhaus": true, "clamav": true}
+
+// IsFeed — запис додала стрічка: лише sha256 і "by" одного з джерел стрічок.
+func IsFeed(e Entry) bool {
+	return e.SHA256 != "" && e.Path == "" && e.LnkTarget == "" && feedSources[strings.ToLower(e.By)]
+}
+
 // PathMasks — маски path усіх записів списку.
 func (l *List) PathMasks() []string {
 	if l == nil {
@@ -312,10 +363,8 @@ func Decide(white, black *List, f File) Decision {
 		return d
 	}
 	if black != nil {
-		for i := range black.Entries {
-			if e := &black.Entries[i]; e.SHA256 != "" && e.Match(f, &target) {
-				return res("block", "black", i, *e)
-			}
+		if i := black.blockBySHA(f, &target); i >= 0 {
+			return res("block", "black", i, black.Entries[i])
 		}
 	}
 	if white != nil {

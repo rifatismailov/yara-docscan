@@ -28,6 +28,10 @@ import (
 
 var listNames = []struct{ file, kind string }{{"whitelist.json", "white"}, {"blacklist.json", "black"}}
 
+// maxListBytes — the largest list accepted: a black list with hash feeds (MalwareBazaar / ThreatFox / URLhaus,
+// ~140 bytes an entry) holds ~450 000 entries in 64 MB
+const maxListBytes = 64 << 20
+
 func (u *Updater) listsDir() string { return filepath.Join(u.dataDir, "lists") }
 
 var errNotFound = errors.New("not found")
@@ -103,7 +107,7 @@ func (u *Updater) checkLists(now time.Time) bool {
 // checkList -> (повідомлення, гаразд). Поставлений список записується як success.
 func (u *Updater) checkList(file, kind string, from int64) (string, bool) {
 	base := u.cfg.Lists.URL
-	data, err := u.fetchOpt(base, file, 8<<20)
+	data, err := u.fetchOpt(base, file, maxListBytes)
 	sig, serr := u.fetchOpt(base, file+".sig", 4096)
 	if errors.Is(err, errNotFound) && errors.Is(serr, errNotFound) {
 		return "", true // цей список організація не публікує

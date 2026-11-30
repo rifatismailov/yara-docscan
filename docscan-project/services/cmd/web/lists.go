@@ -12,8 +12,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"docscan/services/pkg/orglists"
@@ -33,6 +35,40 @@ func readList(file, kind string) (*orglists.List, error) {
 		return nil, err
 	}
 	return orglists.Parse(b, kind)
+}
+
+// listCache — розібрані списки за файлом (час зміни + розмір): чорний список зі стрічками — десятки МБ і сотні тисяч
+// записів, його не розбирати на кожне відкриття сторінки
+var listCache = struct {
+	sync.Mutex
+	m map[string]cachedList
+}{m: map[string]cachedList{}}
+
+type cachedList struct {
+	mod  time.Time
+	size int64
+	l    *orglists.List
+}
+
+// readListCached — readList для показу (запис локальних списків іде через readList: завжди свіжий файл)
+func readListCached(file, kind string) (*orglists.List, error) {
+	st, err := os.Stat(file)
+	if err != nil {
+		return readList(file, kind)
+	}
+	listCache.Lock()
+	c, ok := listCache.m[file]
+	listCache.Unlock()
+	if ok && c.mod.Equal(st.ModTime()) && c.size == st.Size() {
+		return c.l, nil
+	}
+	l, err := readList(file, kind)
+	if err == nil {
+		listCache.Lock()
+		listCache.m[file] = cachedList{st.ModTime(), st.Size(), l}
+		listCache.Unlock()
+	}
+	return l, err
 }
 
 // writeLocalList — перевірка тим самим кодом, що watcher (orglists.Parse), потім запис.
@@ -100,8 +136,28 @@ func putBack(src, dst string, replace bool) error {
 
 type listView struct {
 	Kind, File, Error string
-	Entries           []orglists.Entry
+	Entries           []orglists.Entry // записи організації / цього ПК (без записів стрічок)
+	Serial            int64
+	// записи стрічок відомого шкідливого ПЗ (orglists.IsFeed): підсумок по джерелах і пошук, без повного виводу
+	Feeds     []feedSum
+	FeedTotal int
+	Search    feedSearch
 }
+
+type feedSum struct {
+	By             string
+	Count          int
+	Newest, Oldest string
+}
+
+type feedSearch struct {
+	Q, Src             string
+	Done               bool
+	Found              []orglists.Entry
+	Total, Page, Pages int
+}
+
+const feedPerPage = 100
 
 type exData struct {
 	LocalWhite, LocalBlack, MirrorWhite, MirrorBlack listView
@@ -115,12 +171,62 @@ type exData struct {
 
 func (s *server) view(kind string, local bool) listView {
 	v := listView{Kind: kind, File: s.p.listFile(kind, local)}
-	if l, err := readList(v.File, kind); err != nil {
-		v.Error = err.Error()
-	} else {
-		v.Entries = l.Entries
+	l, err := readList(v.File, kind)
+	if !local {
+		l, err = readListCached(v.File, kind) // список з дзеркала змінює лише updater
 	}
+	if err != nil {
+		v.Error = err.Error()
+		return v
+	}
+	v.Serial = l.Serial
+	sums := map[string]*feedSum{}
+	for _, e := range l.Entries {
+		if !orglists.IsFeed(e) {
+			v.Entries = append(v.Entries, e)
+			continue
+		}
+		v.FeedTotal++
+		f := sums[e.By]
+		if f == nil {
+			f = &feedSum{By: e.By, Newest: e.Added, Oldest: e.Added}
+			sums[e.By] = f
+		}
+		f.Count++
+		if e.Added > f.Newest {
+			f.Newest = e.Added
+		}
+		if e.Added != "" && (f.Oldest == "" || e.Added < f.Oldest) {
+			f.Oldest = e.Added
+		}
+	}
+	for _, f := range sums {
+		v.Feeds = append(v.Feeds, *f)
+	}
+	sort.Slice(v.Feeds, func(i, j int) bool { return v.Feeds[i].Count > v.Feeds[j].Count })
 	return v
+}
+
+// searchFeed — записи стрічок списку l за sha256 (від 8 символів, з початку) або за текстом коментаря (родина,
+// тип), за джерелом src; сторінка page по feedPerPage
+func searchFeed(l *orglists.List, q, src string, page int) feedSearch {
+	r := feedSearch{Q: q, Src: src, Done: true, Page: max(page, 0)}
+	ql := strings.ToLower(strings.TrimSpace(q))
+	isHex := len(ql) >= 8 && strings.Trim(ql, "0123456789abcdef") == ""
+	for _, e := range l.Entries {
+		if !orglists.IsFeed(e) || (src != "" && !strings.EqualFold(e.By, src)) {
+			continue
+		}
+		if ql != "" && !(isHex && strings.HasPrefix(e.SHA256, ql)) && !strings.Contains(strings.ToLower(e.Comment), ql) {
+			continue
+		}
+		if r.Total >= r.Page*feedPerPage && len(r.Found) < feedPerPage {
+			r.Found = append(r.Found, e)
+		}
+		r.Total++
+	}
+	r.Pages = (r.Total + feedPerPage - 1) / feedPerPage
+	return r
 }
 
 func (s *server) exData() exData {
@@ -136,6 +242,12 @@ func (s *server) exData() exData {
 func (s *server) exceptions(q *req) {
 	f := q.r.FormValue
 	d := s.exData()
+	if fq, src := strings.TrimSpace(f("fq")), f("fsrc"); fq != "" || src != "" || f("fpage") != "" {
+		if l, err := readListCached(d.MirrorBlack.File, "black"); err == nil {
+			page, _ := strconv.Atoi(f("fpage"))
+			d.MirrorBlack.Search = searchFeed(l, fq, src, page)
+		}
+	}
 	if f("kind") == "black" {
 		d.Kind = "black"
 	}

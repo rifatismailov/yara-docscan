@@ -48,9 +48,31 @@
 {{end}}{{end}}
 
 {{define "listMirror"}}
-<h3>Організації <span class="hint">з дзеркала, лише перегляд</span></h3>
+<h3>Організації <span class="hint">з дзеркала, лише перегляд{{if .Serial}} · версія {{.Serial}}{{end}}</span></h3>
 {{if .Error}}<p class="error">{{.File}}: {{.Error}}</p>{{end}}
 {{if .Entries}}<table><tr><th>шлях</th><th>sha256</th><th>ціль ярлика</th><th>коментар</th></tr>
 {{range .Entries}}<tr><td class="path">{{.Path}}</td><td><code>{{short .SHA256 16}}</code></td><td class="path">{{.LnkTarget}}</td><td class="hint">{{.Comment}}</td></tr>{{end}}
-</table>{{else}}<p class="hint">Немає.</p>{{end}}
+</table>{{else if not .FeedTotal}}<p class="hint">Немає.</p>{{end}}
+{{if .FeedTotal}}{{template "listFeeds" .}}{{end}}
+{{end}}
+
+{{define "listFeeds"}}
+<h3 id="feeds">Відоме шкідливе ПЗ <span class="hint">стрічки за sha256: {{.FeedTotal}} записів (у підсумку — повний перелік не показується)</span></h3>
+<table><tr><th>джерело</th><th>записів</th><th>найновіший</th><th>найстаріший</th></tr>
+{{range .Feeds}}<tr><td>{{.By}}</td><td>{{.Count}}</td><td class="nowrap">{{.Newest}}</td><td class="nowrap">{{.Oldest}}</td></tr>{{end}}
+</table>
+<form method="get" action="/exceptions#feeds" class="row">
+  <label class="lbl">sha256 (від 8 символів) або родина / тип <input name="fq" value="{{.Search.Q}}" placeholder="AgentTesla, exe, 3f2a91c0..."></label>
+  <label class="lbl">джерело <select name="fsrc"><option value="">усі</option>{{$src := .Search.Src}}{{range .Feeds}}<option {{if eq .By $src}}selected{{end}}>{{.By}}</option>{{end}}</select></label>
+  <div><button>Знайти</button></div>
+</form>
+{{with .Search}}{{if .Done}}
+{{if .Found}}<p class="hint">Знайдено {{.Total}}{{if gt .Pages 1}} · сторінка {{add .Page 1}} з {{.Pages}}{{end}}</p>
+<table><tr><th>sha256</th><th>коментар</th><th>додано</th><th>джерело</th></tr>
+{{range .Found}}<tr><td><code>{{.SHA256}}</code></td><td class="hint">{{.Comment}}</td><td class="nowrap">{{.Added}}</td><td>{{.By}}</td></tr>{{end}}
+</table>
+{{if gt .Pages 1}}<p class="row">{{if gt .Page 0}}<a href="/exceptions?fq={{q .Q}}&fsrc={{q .Src}}&fpage={{add .Page -1}}#feeds">‹ попередня</a>{{end}}
+{{if lt (add .Page 1) .Pages}}<a href="/exceptions?fq={{q .Q}}&fsrc={{q .Src}}&fpage={{add .Page 1}}#feeds">наступна ›</a>{{end}}</p>{{end}}
+{{else}}<p class="hint">Нічого не знайдено.</p>{{end}}
+{{end}}{{end}}
 {{end}}
