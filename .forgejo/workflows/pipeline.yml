@@ -33,7 +33,7 @@ on:
         description: "Result of the local macOS check: OK|details"
         default: ""
       fuzz:
-        description: "Fuzzing seconds on the Linux stand"
+        description: "Fuzzing seconds on the Linux stand (stage 2) and the Windows build stand (stage 1); stage 3 Ubuntu: 1 h"
         default: "300"
       rules:
         description: "Rules release of github.com/rifatismailov/yara-docscan-rules (the one ▷ tested on macOS)"
@@ -97,7 +97,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: stage 1 - Windows 11 - MSBuild, smoke suite, package to the Forgejo store
-        run: cd "$ART/src" && "$ART/cirun" stand --config "$ART/config.yaml" --art "$ART" --sha "$SHA" --name win11 --rules "${{ inputs.rules }}"
+        run: cd "$ART/src" && "$ART/cirun" stand --config "$ART/config.yaml" --art "$ART" --sha "$SHA" --name win11 --rules "${{ inputs.rules }}" --fuzz "${{ inputs.fuzz }}"
 
   srv2019:
     needs: [probe, win11]

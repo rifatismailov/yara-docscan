@@ -1326,7 +1326,8 @@ static size_t pdf_enc_str(const uint8_t* d, size_t n, const char* key, uint8_t* 
   if (i != PDF_NONE && pdf_direct_text(NULL, d, n, i, &b))
   {
     l = b.len < sz ? b.len : sz;
-    memcpy(out, b.p, l);
+    if (l > 0)  // an empty string has no buffer (memcpy from NULL is UB)
+      memcpy(out, b.p, l);
   }
   docscan_buf_free(&b);
   return l;
@@ -1358,7 +1359,8 @@ static void pdf_setup_crypt(pdf_doc* doc, const uint8_t* data, size_t size, docs
       if (pdf_direct_text(NULL, data, size, v + 1, &b))
       {
         idl = b.len < sizeof(id) ? b.len : sizeof(id);
-        memcpy(id, b.p, idl);
+        if (idl > 0)  // an empty string (e.g. "<>" or bad hex) has no buffer: memcpy(id, NULL, 0) is UB
+          memcpy(id, b.p, idl);
       }
       docscan_buf_free(&b);
     }

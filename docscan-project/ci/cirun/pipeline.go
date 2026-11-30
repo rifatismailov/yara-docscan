@@ -185,7 +185,7 @@ func cmdStand(args []string) int {
 	name := fs.String("name", "", "stand name (stands[].name)")
 	sha := fs.String("sha", "", "commit to build and test (must be in this checkout)")
 	art := fs.String("art", "", "run folder shared by the jobs of this run")
-	fuzz := fs.Int("fuzz", 0, "fuzzing seconds (Linux stands)")
+	fuzz := fs.Int("fuzz", 0, "fuzzing seconds (Linux stands; Windows: the build stand)")
 	assetsVer := fs.String("assets", "", "version of the test files in the Forgejo store (from ▷ on the Mac); empty - no corpus / malware")
 	malware := fs.Bool("malware", true, "the assets version has malware.zip")
 	rulesVer := fs.String("rules", "latest", "rules release of yara-docscan-rules (the version ▷ tested on macOS)")
@@ -308,7 +308,7 @@ func cmdStand(args []string) int {
 	switch s.OS {
 	case "windows":
 		pc.Script = ""
-		w := platform.NewWindows(pc, sec, 0, as, rep)
+		w := platform.NewWindows(pc, sec, *fuzz, as, rep)
 		w.SetStand(s.Role, s.Suite, prebuilt)
 		w.SetLoad(s.Load)
 		if *combat {
