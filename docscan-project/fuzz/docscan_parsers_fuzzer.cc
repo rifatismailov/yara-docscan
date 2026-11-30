@@ -151,7 +151,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size)
   case 7: fuzz_disarm(d, n); break;
   }
 
+  // what docscan.c frees after a scan
   free(r.vba_code);
+  free(r.xlm_text);
   for (int i = 0; i < r.n_parts; i++)
     free(r.parts[i].data);
   free(rp);
