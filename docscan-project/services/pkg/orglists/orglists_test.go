@@ -1,8 +1,10 @@
 package orglists
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParse(t *testing.T) {
@@ -234,5 +236,38 @@ func TestCyrillicPaths(t *testing.T) {
 	}
 	if !CouldContain(`C:\Users\*\Desktop\МАРКЕТИНГ\*.exe`, `C:\Users\a.aleksaev\Desktop\МАРКЕТИНГ`) {
 		t.Error("CouldContain with Cyrillic")
+	}
+}
+
+// a feed of known malware: hundreds of thousands of sha256-only entries next to the organisation's own entries;
+// the lookup stays instant and picks the same entry a scan in list order would
+func TestBlackSHAIndex(t *testing.T) {
+	const n = 300000
+	l := &List{Schema: Schema}
+	sha := func(i int) string { return fmt.Sprintf("%064x", i) }
+	// entry 0: the organisation's own entry with a sha256 AND a path (both must match)
+	l.Entries = append(l.Entries, Entry{SHA256: sha(7), Path: `C:\Users\*\Desktop\*.exe`})
+	for i := 1; i <= n; i++ {
+		l.Entries = append(l.Entries, Entry{SHA256: sha(i)})
+	}
+	start := time.Now()
+	for i := 0; i < 1000; i++ {
+		d := Decide(nil, l, File{Path: `C:\Users\a\Downloads\x.exe`, SHA256: sha(n - i)})
+		if d.Action != "block" || d.Index != n-i {
+			t.Fatalf("hash %d: got %+v", n-i, d)
+		}
+	}
+	if el := time.Since(start); el > 2*time.Second {
+		t.Fatalf("1000 lookups in a %d-entry list took %s", n, el)
+	}
+	// the mixed entry comes first in the list: it wins when its path matches too, else the sha-only entry
+	if d := Decide(nil, l, File{Path: `C:\Users\a\Desktop\x.exe`, SHA256: strings.ToUpper(sha(7))}); d.Index != 0 {
+		t.Fatalf("mixed entry first in the list: got index %d", d.Index)
+	}
+	if d := Decide(nil, l, File{Path: `C:\Users\a\Downloads\x.exe`, SHA256: sha(7)}); d.Index != 7 {
+		t.Fatalf("path not matching the mixed entry: want the sha-only entry 7, got %d", d.Index)
+	}
+	if d := Decide(nil, l, File{Path: `C:\x.exe`, SHA256: sha(n + 1)}); d.Action != "" {
+		t.Fatalf("unknown hash: got %+v", d)
 	}
 }

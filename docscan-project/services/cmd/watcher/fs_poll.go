@@ -1,30 +1,17 @@
-//go:build !windows
+//go:build !windows && !darwin
 
 package main
 
-// Non-Windows build: only for developing and testing the pipeline on a Mac / Linux (polling instead of change
-// notifications). DocScan itself runs on Windows.
+// Linux (for now): polling twice a second instead of change notifications - for developing and testing the
+// pipeline; a real backend (fanotify / inotify) comes with the Linux agent.
 
 import (
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"time"
 )
-
-func hideWindow(cmd *exec.Cmd) {}
-func fileLocked(p string) bool { return false }
-func archiveBit(p string) bool { return false }
-
-func ansiToUTF8(b []byte) string { // Latin-1
-	r := make([]rune, len(b))
-	for i, c := range b {
-		r[i] = rune(c)
-	}
-	return string(r)
-}
 
 func watchTree(root string, out chan<- fsEvent, overflow *atomic.Bool, log *Logger) error {
 	if _, err := os.Stat(root); err != nil {
@@ -72,9 +59,3 @@ func watchTree(root string, out chan<- fsEvent, overflow *atomic.Bool, log *Logg
 	}()
 	return nil
 }
-
-func hostName() string { h, _ := os.Hostname(); return h }
-
-type cpuMeter struct{}
-
-func (m *cpuMeter) busy() float64 { return -1 } // unknown: the pool then scales on the queue only

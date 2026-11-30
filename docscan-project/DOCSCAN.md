@@ -1181,7 +1181,8 @@ docscan-updater.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program File
 2. Ставиться лише список, що:
    - підписаний ключем організації (`lists.public_keys`, окремий від ключа релізів);
    - проходить ту саму перевірку формату, що у watcher;
-   - має `serial` більший за поточний, тож старий підписаний список повторно не підсунути.
+   - має `serial` більший за поточний, тож старий підписаний список повторно не підсунути;
+   - не більший за 64 МБ (≈ 450 000 записів хеш-фідів по ~140 байт); більший — помилка, лишається поточний.
 3. Попередній зберігається як `<файл>.prev`. Watcher підхоплює новий сам за 30 с, без перезапуску.
 
 ---
@@ -1303,7 +1304,7 @@ docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\Do
 | **Журнали** `/logs` | хвости `watcher.log`, `updater.log`, `web.log` | — |
 | **Режим** `/mode`, `/pause` | `settings.json`, `install.json` | `settings.json`: режим (+ синхронізує `install.json`) і пауза блокування (`blacklist_paused_until`); теки й кількість сканувань у вебі не змінюються (інсталятор: `-WatchPath`, `-Workers`) |
 | **Оновлення** `/updates` | `update\updater.json`, `results\docscan-updates.json` | `updater.json` (спершу перевіряє `docscan-updater -CheckConfig`; попередній → `updater.json.bak`); «Перевірити зараз» → файл `update\check-now` |
-| **Дозволені й заблоковані** `/exceptions` | `lists\*.json`, `settings.json` (показ паузи) | розділи «Дозволені» (білий список) і «Заблоковані» (чорний): записи ПК → `lists\whitelist.local.json`, `blacklist.local.json`; записи організації — лише перегляд |
+| **Дозволені й заблоковані** `/exceptions` | `lists\*.json`, `settings.json` (показ паузи) | розділи «Дозволені» (білий список) і «Заблоковані» (чорний): записи ПК → `lists\whitelist.local.json`, `blacklist.local.json`; записи організації — лише перегляд. Записи стрічок відомого шкідливого ПЗ (Anthophila_Hive: `by` = malwarebazaar / threatfox / urlhaus / clamav, лише sha256 — `orglists.IsFeed`) таблицею не показуються: підсумок по джерелах (скільки, найновіший, найстаріший) і пошук за sha256 або родиною / типом, по 100 на сторінку (`fq`, `fsrc`, `fpage`); розібраний список з дзеркала кешується за часом зміни й розміром файлу — 200 000 хешів відкриваються менш ніж за секунду |
 | **Карантин** `/quarantine` | `quarantine\*.docscan-bak`, записи | повернути файл на місце (з виключенням `whitelist.local.json`) або видалити назавжди |
 | **Об'єкти** `/objects`, `/object` | `macros\` (код VBA і звіти про об'єкти) | — |
 | **Сканування** `/scan`, `/scan/browse` | `scan\status.json`, `history.json`, диски, імена файлів у провіднику «теки →» (вміст не відкриває; нічого не позначено — уся відкрита тека; ручного вводу шляху немає) | `scan\request-<id>.json`, `cancel-<id>`, `settings.json` (режим флешок) |
@@ -1601,6 +1602,33 @@ yara_descriptions[{rule, description}], details[]}`. В індексі все ц
 | реліз правил (`cirun rules-release`) | [ci/README.md](ci/README.md), репозиторій yara-docscan-rules |
 
 Правило проєкту: **реліз лише після зеленого бойового тесту** (етап 3 конвеєра: комбат на Win10 і Ubuntu).
+
+<a id="macos"></a>
+
+### macOS (у роботі)
+
+Один код для всіх ОС: частини, що залежать від ОС, — окремі файли з тегами збирання Go (`*_windows.go`,
+`*_darwin.go`, `*_unix.go`), імена програм — `pkg/osname` (`yara64.exe` / `yara`). Що вже є для Mac:
+
+| Частина | macOS | Windows для порівняння |
+|---|---|---|
+| стеження за файлами | `watcher/fs_darwin.go` + `fsevents_darwin.c`: FSEvents (cgo, CoreServices), один рекурсивний потік на теку, події по файлах; втрачені події → перепрохід тек | ReadDirectoryChangesW |
+| служби | launchd LaunchDaemon `/Library/LaunchDaemons/ua.docscan.{watcher,web,updater}.plist` (root, `RunAtLoad`, `KeepAlive`, `ProcessType=Background`, `LowPriorityIO`); зупинка — SIGTERM | служби Windows |
+| установка / видалення | `deploy/macos/install-macos.sh`, `uninstall-macos.sh [--purge]` (програма `/Library/DocScan`, дані `/Library/Application Support/DocScan`, 700, root) | `install.ps1` / `uninstall.ps1` |
+| пакет | `deploy/macos/build_package_macos.sh` → `DocScan-<версія>-macos-<arch>.tar.gz` і `.pkg` (без підпису Apple); `yara` / `yarac` з `libyara` і OpenSSL у `lib/` (`@executable_path/../lib`), підпис ad-hoc | `build_package.ps1` |
+| веб | той самий; сертифікат — у System keychain (`security add-trusted-cert`) | Root store |
+| Wazuh | `/Library/Ossec/etc/ossec.conf`: ті самі два `<localfile>` json між маркерами `<!-- DocScan begin/end -->` | `ossec.conf` агента |
+
+Установка без Apple Developer ID: `curl -fsSL …/install-macos.sh | sudo bash` (curl не ставить позначку карантину —
+Gatekeeper не втручається) або `.pkg` подвійним кліком (один раз «Open Anyway» у Privacy & Security; або
+`sudo installer -pkg … -target /`). **Full Disk Access** (`docscan-watcher`, `bin/yara`) — вручну в System Settings →
+Privacy & Security, без нього не читаються Desktop / Documents / Downloads; масово — лише профілем MDM, а він
+потребує підпису Developer ID. Перевірка без root: `install-macos.sh --user --prefix <тека> --watch <тека>` — усе в
+тестовій теці, служби — агенти launchd цього користувача.
+
+Ще немає: пакет у релізі й крок macOS у CI, пісочниця `yara` на Mac, виявлення відсутнього Full Disk Access,
+типові розширення Mac (`.app`, `.command`, `.pkg`, `.dmg`), Intel (зараз arm64), підпис і нотаризація. Linux: поки
+опитування (`fs_poll.go`), далі fanotify / inotify, systemd.
 
 ---
 

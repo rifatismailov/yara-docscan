@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"docscan/services/pkg/osname"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -197,7 +198,7 @@ func TestCompileCritical(t *testing.T) {
 	}
 	e, _ := newEnv(t, "https://unused.invalid/", "v1.0.0")
 	os.MkdirAll(filepath.Join(e.u.installDir, "bin"), 0o755)
-	if err := os.Symlink(yara, filepath.Join(e.u.installDir, "bin", "yara64.exe")); err != nil {
+	if err := os.Symlink(yara, filepath.Join(e.u.installDir, "bin", osname.Yara())); err != nil {
 		t.Skip(err)
 	}
 	os.MkdirAll(e.u.work(), 0o755)
