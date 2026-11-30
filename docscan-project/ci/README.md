@@ -37,7 +37,8 @@ Forgejo  prepare: вимкнена ВМ стенда (vm:) → start через 
          WinRM / SSH; srv2019 (sessions:) — менше count RDP-сесій <prefix>01.. → відкрити їх зі стенда from (rds_connect.ps1
          завданням планувальника в інтерактивній сесії; на стенді from — автовхід); ВМ після прогону не вимикаються
          probe: які стенди доступні (недоступний → SKIPPED (host offline), прогін не падає)
- етап 1  win11 (Windows 11):            MSBuild + Go-watcher, 75 зразків, пісочниця, пакет, установка + watcher;
+ етап 1  win11 (Windows 11):            MSBuild + Go-watcher, 75 зразків, пісочниця, пакет, установка + watcher,
+                                        фазинг розборщиків (clang-cl + ASan, `fuzz` с; без LLVM — FAIL);
                                         пакет → сховок Forgejo (Packages: docscan-builds/<коміт>)
  етап 2  srv2019 (Windows Server 2019): пакет win11, повний набір (третій прохід, ворожі файли, корпус,
          win10 (Windows 10)             шкідливе ПЗ — лише сканування, установка + watcher);
@@ -177,7 +178,7 @@ token_ref:    "keepassxc:CI/Forgejo/api-token"
 | hostile | 35 ворожих файлів (зламані, гігантські, глибока вкладеність) | з корпусу seeds |
 | corpus | ~4 000 документів з публічних тестових корпусів | POI, pdf.js, plaso, LibreOffice RTF, LNK, Apache Tika, oletools |
 | malware | **справжнє** шкідливе ПЗ — 949 зразків (майнер XMRig, EICAR, theZoo, InQuest, MalwareBazaar): лише сканування, ніколи не запускається | `~/docscan-ci/malware` |
-| fuzz | регресійні файли знайдених падінь (`fuzz/regressions`) + фазинг `fuzz_seconds` с; база — **усі** тестові файли: корпуси, 42 згенеровані зразки, seeds (шкідливе ПЗ — ні). Мак/Linux — обидва фазери (модуль і розборщики); Windows — фазер розборщиків (усі парсери DocScan і лікування; clang-cl + libFuzzer + ASan, на ВМ потрібен LLVM: `choco install llvm`, інакше SKIP). Падіння (`crash-` / `timeout-` / `oom-` / `leak-`) → крок червоний, файли — `fuzz-crashes` в артефактах прогону; `slow-unit-*` (повільний запуск) лише показується в лозі й зберігається, помилкою не є | корпуси + git |
+| fuzz | регресійні файли знайдених падінь (`fuzz/regressions`) + фазинг `fuzz_seconds` с; база — **усі** тестові файли: корпуси, 42 згенеровані зразки, seeds (шкідливе ПЗ — ні). Мак/Linux — обидва фазери (модуль і розборщики); Windows — фазер розборщиків (усі парсери DocScan і лікування; clang-cl + libFuzzer + ASan, на ВМ потрібен LLVM: `choco install llvm`, інакше SKIP; на стенді-збирачі конвеєра — FAIL). Падіння (`crash-` / `timeout-` / `oom-` / `leak-`) → крок червоний, файли — `fuzz-crashes` в артефактах прогону; `slow-unit-*` (повільний запуск) лише показується в лозі й зберігається, помилкою не є | корпуси + git |
 
 Запасна машина-робоча станція (`full_tests: false`) — лише збірка і documents (без корпусів і шкідливого ПЗ).
 

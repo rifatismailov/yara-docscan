@@ -118,7 +118,7 @@ pipeline:
 # role: build - compiles (Windows: MSBuild + package) and hands the package to the stands with role: test;
 #       test  - tests the package of stand "from" (no compiler needed); self - builds and tests itself (Linux).
 # suite: smoke - build, 42 samples, sandbox, install + watcher; full - also third pass, hostile files, corpus,
-#        malware (scan only), fuzzing on Linux.
+#        malware (scan only), fuzzing on Linux; the Windows build stand fuzzes the parsers (--fuzz) whatever its suite.
 # stands:
 #   - {name: win11,   title: Windows 11,          os: windows, role: build, suite: smoke,
 #      connection: {type: winrm, host: <ip>, user: <user>, password_ref: "env:CI_WIN11_PASS"}}

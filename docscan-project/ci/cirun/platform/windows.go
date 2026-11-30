@@ -377,6 +377,10 @@ exit $rc
 	if w.role != "" {
 		steps = append(steps, w.install(ctx)...)
 	}
+	// the build stand (smoke suite) is the only Windows stand with the compiler: it fuzzes the parsers (--fuzz)
+	if w.role == "build" && w.fuzz > 0 {
+		steps = append(steps, w.fuzzStep(ctx))
+	}
 	if w.suite == "combat" { // лише бойовий тест (cirun --release-run): повний набір цього коміту вже пройшов у конвеєрі
 		if w.combat == nil {
 			return steps, fmt.Errorf("suite combat without the combat test (no fileserver)")
@@ -457,16 +461,36 @@ exit $LASTEXITCODE
 		}
 	}
 
-	if w.fuzz > 0 {
-		// фазер розбору (clang-cl + libFuzzer + ASan): усі парсери DocScan і лікування (фазер усього модуля
-		// потребує libyara, зібраної clang, — лише на Маці/Linux). Немає LLVM — SKIP (на ВМ: choco install llvm).
-		//   1. регресії: кожен fuzz\regressions\parsers-* окремо — падіння = FAIL;
-		//   2. фазинг з базою з УСІХ тестових файлів: корпуси (POI, pdf.js, LibreOffice RTF, LNK, Tika, oletools,
-		//      plaso), 42 згенеровані зразки, документи-зразки seeds (шкідливе ПЗ — ні);
-		//   3. знайдені падіння -> fuzz-crashes.zip в артефакти прогону.
-		steps = append(steps, w.step(ctx, "fuzz", `
+	if w.fuzz > 0 && w.role != "build" { // the build stand fuzzes right after its package (above)
+		steps = append(steps, w.fuzzStep(ctx))
+	}
+	if w.combat != nil {
+		steps = append(steps, w.runCombat(ctx, py)...)
+	}
+	if w.load != nil && w.role != "" {
+		steps = append(steps, w.runLoad(ctx, py)...)
+	}
+	return steps, nil
+}
+
+// fuzzStep — the parsers fuzzer on this machine for w.fuzz seconds.
+func (w *Windows) fuzzStep(ctx context.Context) StepResult {
+	// the build stand of the pipeline has the compiler: no LLVM there is a FAIL, not a SKIP
+	llvmReq := "$false"
+	if w.role == "build" {
+		llvmReq = "$true"
+	}
+	// фазер розбору (clang-cl + libFuzzer + ASan): усі парсери DocScan і лікування (фазер усього модуля
+	// потребує libyara, зібраної clang, — лише на Маці/Linux). Немає LLVM — SKIP, на стенді-збирачі конвеєра — FAIL
+	// (choco install llvm).
+	//   1. регресії: кожен fuzz\regressions\parsers-* окремо — падіння = FAIL;
+	//   2. фазинг з базою з УСІХ тестових файлів: корпуси (POI, pdf.js, LibreOffice RTF, LNK, Tika, oletools,
+	//      plaso), 42 згенеровані зразки, документи-зразки seeds (шкідливе ПЗ — ні);
+	//   3. знайдені падіння -> fuzz-crashes.zip в артефакти прогону.
+	r := w.step(ctx, "fuzz", `
+$llvmRequired = `+llvmReq+`
 Set-Location $repo
-if (-not (Test-Path "C:\Program Files\LLVM\bin\clang-cl.exe")) { "no LLVM (clang-cl) on this machine: choco install llvm"; exit 3 }
+if (-not (Test-Path "C:\Program Files\LLVM\bin\clang-cl.exe")) { "no LLVM (clang-cl) on this machine: choco install llvm"; if ($llvmRequired) { exit 1 }; exit 3 }
 $f = "$w\fuzz"; Remove-Item $f -Recurse -Force -EA 0
 Remove-Item "$w\fuzz-crashes.zip" -Force -EA 0
 powershell -NoProfile -ExecutionPolicy Bypass -File docscan-project\fuzz\build_windows.ps1 -Repo $repo -Out $f
@@ -494,16 +518,9 @@ $slow = @($all | Where-Object { $_.Name -like 'slow-unit-*' })
 foreach ($s in $slow) { "slow input (not a failure): " + $s.Name + " (" + $s.Length + " bytes)" }
 if ($all.Count -gt 0) { Compress-Archive -Path "$f\crashes\*" -DestinationPath "$w\fuzz-crashes.zip" -Force }
 if ($bad -gt 0 -or $rc -ne 0 -or $n -gt 0) { exit 1 }
-`, 3))
-		w.keep(ctx, "fuzz-crashes.zip")
-	}
-	if w.combat != nil {
-		steps = append(steps, w.runCombat(ctx, py)...)
-	}
-	if w.load != nil && w.role != "" {
-		steps = append(steps, w.runLoad(ctx, py)...)
-	}
-	return steps, nil
+`, 3)
+	w.keep(ctx, "fuzz-crashes.zip")
+	return r
 }
 
 // runLoad — навантажувальний тест термінального сервера (ci/loadtest) з пакетом цього коміту:
