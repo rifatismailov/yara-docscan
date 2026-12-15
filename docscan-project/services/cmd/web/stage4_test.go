@@ -50,7 +50,7 @@ func TestQuarantinePage(t *testing.T) {
 	if fileExists(filepath.Join(p.quarantine(), "tool.exe.0.docscan-bak")) {
 		t.Fatal("the restored copy must leave the quarantine")
 	}
-	l, _ := readList(p.listFile("white", true), "white")
+	l, _ := readList(p.listFile(true))
 	if len(l.Entries) != 1 || l.Entries[0].Path != tool || l.Entries[0].SHA256 == "" {
 		t.Fatalf("exception: %+v", l.Entries)
 	}
@@ -63,7 +63,7 @@ func TestQuarantinePage(t *testing.T) {
 	if b, _ := os.ReadFile(doc); string(b) != "original with macros" {
 		t.Fatal("the original did not replace the disarmed copy")
 	}
-	l, _ = readList(p.listFile("white", true), "white")
+	l, _ = readList(p.listFile(true))
 	if len(l.Entries) != 2 || l.Entries[1].SHA256 != "" {
 		t.Fatalf("path-only exception: %+v", l.Entries)
 	}

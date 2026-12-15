@@ -104,6 +104,9 @@ func run(u *Updater, cfgPath string, once bool, stop <-chan os.Signal) int {
 	u.keys = append(append([]string{}, manifest.OfficialKeys...), cfg.ExtraPublicKeys...)
 	u.log.Log("INFO", "start: mode %s, installed %s, rules %s%s, every %gh, window %q", cfg.Mode, orNone(u.installed()), orNone(u.installedRules()),
 		map[bool]string{true: " (rule updates off)", false: ""}[cfg.Rules.Off], cfg.CheckEveryHours, cfg.Window)
+	if !programUpdates {
+		u.log.Log("INFO", "program updates: Windows only - here rules and exceptions only (a new program: the package by hand)")
+	}
 	if once {
 		u.handleState(time.Now())
 		u.tick(time.Now(), true)
@@ -183,21 +186,23 @@ func (u *Updater) tick(now time.Time, once bool) time.Duration {
 		}
 		return every
 	}
-	r := &Request{}
-	o := u.check(r, false, now)
-	src, _ := u.base(r)
 	wait := every + jitter
-	switch o.Status {
-	case "error":
-		u.reportError(o, r, src, now)
-		wait = time.Hour + jitter // джерело недоступне — частіше, ніж раз на 6 год
-	case "waiting":
-		u.log.Log("INFO", "%s", o.Message)
-		return 30 * time.Minute
-	case "started":
-		return 30 * time.Minute // програма оновлюється (інсталятор перезапустить службу); правила — наступного разу
-	case "current":
-		u.log.Log("INFO", "%s: %s", orNone(o.From), o.Message)
+	if programUpdates { // macOS / Linux: лише правила і винятки (launch_other.go)
+		r := &Request{}
+		o := u.check(r, false, now)
+		src, _ := u.base(r)
+		switch o.Status {
+		case "error":
+			u.reportError(o, r, src, now)
+			wait = time.Hour + jitter // джерело недоступне — частіше, ніж раз на 6 год
+		case "waiting":
+			u.log.Log("INFO", "%s", o.Message)
+			return 30 * time.Minute
+		case "started":
+			return 30 * time.Minute // програма оновлюється (інсталятор перезапустить службу); правила — наступного разу
+		case "current":
+			u.log.Log("INFO", "%s: %s", orNone(o.From), o.Message)
+		}
 	}
 	if !u.cfg.Rules.Off {
 		rr := &Request{Component: "rules"}

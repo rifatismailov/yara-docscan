@@ -85,7 +85,7 @@ type Watcher struct {
 	results    *appender
 	host       string
 	ruleArgs   []string
-	lists      *Lists         // white / black lists of the organisation (nil - none)
+	lists      *Lists         // exceptions: the organisation's and this PC's (nil - none)
 	set        *settingsState // settings.json (settings.go)
 	criticalOn bool
 	docSet     map[string]bool
@@ -94,6 +94,7 @@ type Watcher struct {
 	macro      macroState
 	retryFile  string
 	cache      *scanCache // sha256 already found clean with these rules (scanjob.go)
+	portable   bool       // docscan.exe from a USB stick (portable.go): one scan, everything stored next to the exe
 }
 
 func (w *Watcher) category(p string) string {
@@ -112,8 +113,8 @@ func hasPrefixFold(s, prefix string) bool {
 }
 
 func (w *Watcher) excluded(p string) bool {
-	for _, d := range []string{w.c.OutDir, w.c.BackupDir, w.c.MacroDir, filepath.Dir(w.c.CriticalOut)} {
-		if hasPrefixFold(p, d) {
+	for _, d := range append([]string{w.c.OutDir, w.c.BackupDir, w.c.MacroDir, filepath.Dir(w.c.CriticalOut)}, w.c.SkipDirs...) {
+		if d != "" && hasPrefixFold(p, d) {
 			return true
 		}
 	}
@@ -129,6 +130,9 @@ func (w *Watcher) excluded(p string) bool {
 const ServiceName = "DocScanWatcher"
 
 func main() {
+	if portableMode(os.Args) { // docscan.exe на флешці (portable.go)
+		os.Exit(portableMain(portableArgs(os.Args), os.Stdout))
+	}
 	c, err := parseConfig(os.Args[1:])
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -156,8 +160,8 @@ func start(c *Config, stop <-chan os.Signal) int {
 	w.log = &Logger{a: &appender{file: filepath.Join(c.OutDir, "watcher.log"), maxBytes: int64(c.MaxLogMB) << 20, keep: c.KeepLogs}}
 	w.results = &appender{file: filepath.Join(c.OutDir, "docscan-results.json"), maxBytes: int64(c.MaxLogMB) << 20, keep: c.KeepLogs}
 	w.retryFile = filepath.Join(c.OutDir, "retry.json")
-	w.lists = newLists(c.Whitelist, c.Blacklist, w.log)
-	w.loadSettings() // settings.json: mode, black list pause, folders, workers (before the folders are watched)
+	w.lists = newLists(c.Whitelist, w.log)
+	w.loadSettings() // settings.json: mode, removable media, folders, workers (before the folders are watched)
 	w.crit.seen = map[string]bool{}
 	for _, e := range c.DocExt {
 		w.docSet[e] = true
@@ -177,6 +181,7 @@ func start(c *Config, stop <-chan os.Signal) int {
 		}
 	}
 	w.loadMacroSent()
+	go w.encryptOldStore() // quarantine / macros of older versions in clear -> encrypted (pkg/dsenc)
 	// правил ще немає (DocScan поставили без -Rules або їх щойно прибрали) — нічого не сканувати і чекати:
 	// їх покладе install.ps1 -Rules або служба DocScanUpdater; падати й перезапускатися по колу немає сенсу
 	if !exists(c.Rules) {
@@ -251,7 +256,8 @@ func (w *Watcher) prepareRules() error {
 	}
 	os.Remove(compiled)
 	// the variables filename/filepath/extension/filetype/owner are declared here, yara64 sets them per file
-	cmd = execCmd(c.Yarac, "-w", "-d", "filename=", "-d", "filepath=", "-d", "extension=", "-d", "filetype=", "-d", "owner=", c.Rules, compiled)
+	// --docscan-encrypt: rules.yarc is written encrypted (pkg/dsenc) - no signatures in clear on disk
+	cmd = execCmd(c.Yarac, "-w", "--docscan-encrypt", "-d", "filename=", "-d", "filepath=", "-d", "extension=", "-d", "filetype=", "-d", "owner=", c.Rules, compiled)
 	out, err := cmd.CombinedOutput()
 	if err == nil && exists(compiled) {
 		w.ruleArgs = []string{"-C", compiled}
@@ -351,14 +357,11 @@ type coordinator struct {
 	overflow *atomic.Bool
 	rescanCh chan fsEvent
 	rescanN  chan int
-	sweepN   chan int   // прохід по наявних файлах за чорним списком закінчився (sweep.go)
-	sc       scanState  // скан на вимогу і USB (scanjob.go)
-	cw       *confWatch // файли налаштувань: зміни в обхід вебу (audit.go)
+	sc       scanState     // скан на вимогу і USB (scanjob.go)
+	cw       *confWatch    // файли налаштувань: зміни в обхід вебу (audit.go)
+	onFinish func(scanRun) // портативний режим (portable.go): скан закінчено
 
-	sweeping      bool
-	nextSettings  time.Time
-	sweptGen      int
-	nextListCheck time.Time
+	nextSettings time.Time
 
 	pending  map[string]*pend
 	queued   map[string]bool // in one of the ready queues
@@ -378,7 +381,7 @@ type coordinator struct {
 
 func newCoordinator(w *Watcher, p *pool, events <-chan fsEvent, ov *atomic.Bool) *coordinator {
 	co := &coordinator{w: w, pool: p, s: newSched(w.c.WatchPath), events: events, overflow: ov,
-		rescanCh: make(chan fsEvent, 1000), rescanN: make(chan int, 1), sweepN: make(chan int, 1),
+		rescanCh: make(chan fsEvent, 1000), rescanN: make(chan int, 1),
 		pending: map[string]*pend{}, queued: map[string]bool{}, inflight: map[string]bool{},
 		recent: map[string]string{}, lastScan: map[string]time.Time{}, lastKey: map[string]string{},
 		retry: map[string]*retryItem{}}
@@ -433,9 +436,6 @@ func (co *coordinator) loop(stop <-chan os.Signal) {
 			co.rescanning = false
 			co.w.log.Log("WARN", "rescan after overflow: files changed since %s - %d", co.rescanFrom.Format("15:04:05"), n)
 			co.rescanFrom = time.Time{}
-		case n := <-co.sweepN:
-			co.sweeping = false
-			co.w.log.Log("INFO", "lists: existing files under the black list masks - %d to check", n)
 		case j := <-scanIn:
 			co.scanJob(j, time.Now())
 		case d := <-co.sc.drivesCh:
@@ -490,19 +490,14 @@ func (co *coordinator) onTick(now time.Time) {
 		if !isFile(p) {
 			continue
 		}
-		ph := co.recent[p]
-		if pd.evt == "ListSweep" {
-			ph = "" // the lists changed: the same content gets a new verdict
-		}
-		co.s.add(job{path: p, evt: pd.evt, prevHash: ph}, now)
+		co.s.add(job{path: p, evt: pd.evt, prevHash: co.recent[p]}, now)
 		co.queued[p] = true
 	}
 	co.retryTick(now)
-	if now.After(co.nextSettings) { // settings.json: mode / black list pause at once
+	if now.After(co.nextSettings) { // settings.json: mode / removable media at once
 		co.nextSettings = now.Add(5 * time.Second)
 		co.w.reloadSettings(now)
 	}
-	co.sweepCheck(now)
 	co.scanTick(now)
 	co.w.checkConfig(co.cw, now)
 	if len(co.recent) > 50000 {

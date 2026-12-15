@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"docscan/services/pkg/dsenc"
 )
 
 // ---- critical-information queue (E5Search) ----
@@ -139,7 +141,7 @@ func (w *Watcher) saveMacro(sha string, r *Record, ds *dsResult, tmp string) *Ma
 		}
 		hdr := "' DocScan macro\r\n' host: " + w.host + "\r\n' file: " + r.DocFile.Path + "\r\n' sha256: " + sha +
 			"\r\n' findings: " + strings.Join(findings, ", ") + "\r\n' saved: " + time.Now().Format("2006-01-02T15:04:05-07:00") + "\r\n'\r\n"
-		raw, err := os.ReadFile(tmp)
+		raw, err := dsenc.ReadFile(tmp) // yara64 --docscan-encrypt-store wrote it encrypted
 		if err != nil {
 			return nil
 		}
@@ -149,7 +151,7 @@ func (w *Watcher) saveMacro(sha string, r *Record, ds *dsResult, tmp string) *Ma
 		if !utf8.Valid(raw) {
 			code = ansiToUTF8(raw)
 		}
-		if err := os.WriteFile(dst, []byte(hdr+code), 0o600); err != nil {
+		if err := os.WriteFile(dst, dsenc.Seal([]byte(hdr+code)), 0o600); err != nil {
 			return nil
 		}
 	}
@@ -166,7 +168,7 @@ func (w *Watcher) saveObjects(sha string, r *Record, ds *dsResult, tmp string) {
 		return
 	}
 	defer os.Remove(tmp)
-	raw, err := os.ReadFile(tmp)
+	raw, err := dsenc.ReadFile(tmp)
 	if err != nil || len(raw) == 0 || !reSha.MatchString(sha) {
 		return
 	}
@@ -182,7 +184,7 @@ func (w *Watcher) saveObjects(sha string, r *Record, ds *dsResult, tmp string) {
 	}
 	hdr := "# DocScan objects\n# host: " + w.host + "\n# file: " + r.DocFile.Path + "\n# sha256: " + sha +
 		"\n# findings: " + strings.Join(findings, ", ") + "\n# saved: " + time.Now().Format("2006-01-02T15:04:05-07:00") + "\n\n"
-	os.WriteFile(dst, append([]byte(hdr), raw...), 0o600)
+	os.WriteFile(dst, dsenc.Seal(append([]byte(hdr), raw...)), 0o600)
 }
 
 const objectsSuffix = ".objects.txt"
@@ -199,7 +201,7 @@ func (w *Watcher) sendMacro(file string) bool {
 	if done {
 		return true
 	}
-	data, err := os.ReadFile(file)
+	data, err := dsenc.ReadFile(file) // stored encrypted; the collector gets the code in clear (over its own channel)
 	if err != nil {
 		return false
 	}
@@ -299,5 +301,18 @@ func (w *Watcher) syncMacros() {
 			}
 			time.Sleep(1100 * time.Millisecond)
 		}
+	}
+}
+
+// ---- encrypted store (pkg/dsenc): files of the older versions in clear are encrypted once, at start ----
+// the quarantine (*.docscan-bak) and the macro store (*.vba.txt, *.objects.txt): an antivirus must not find
+// malicious content in clear in DocScan's folders. Runs in the background; a file that cannot be read now
+// (locked) is left for the next start.
+
+func (w *Watcher) encryptOldStore() {
+	q, _ := dsenc.EncryptSuffix(w.c.BackupDir, ".docscan-bak")
+	m, _ := dsenc.EncryptSuffix(w.c.MacroDir, ".vba.txt", objectsSuffix)
+	if q+m > 0 {
+		w.log.Log("INFO", "store: %d file(s) of the quarantine, %d of the macro store encrypted (older version)", q, m)
 	}
 }

@@ -33,15 +33,15 @@ New-Item -ItemType Directory -Force "$Work\pkg", $inbox | Out-Null
 Expand-Archive $Package "$Work\pkg" -Force
 "package: " + (Get-Content "$Work\pkg\VERSION.txt" -TotalCount 1)
 
-# white / black lists of the organisation: a folder in the inbox where .exe is banned (black: path), a known bad file
-# (black: sha256), our own program allowed there (white: sha256); detect-only here -> HIGH without quarantine
+# exceptions of the organisation: our own program is not scanned (sha256); any other file goes to the YARA rules.
+# The black list was removed (v1.0.11): -Blacklist of an older install is still accepted (ignored), an old
+# blacklist.json left on the PC is deleted by install.ps1
 $lst = "$inbox\lists"; New-Item -ItemType Directory -Force $lst | Out-Null
 $ownApp = "$Work\own-app.exe"; [IO.File]::WriteAllText($ownApp, "our own program " + [guid]::NewGuid())
-$badFile = "$Work\bad.dll"; [IO.File]::WriteAllText($badFile, "known bad " + [guid]::NewGuid())
-$hOwn = (Get-FileHash $ownApp).Hash.ToLower(); $hBad = (Get-FileHash $badFile).Hash.ToLower()
+$hOwn = (Get-FileHash $ownApp).Hash.ToLower()
 $wl = "$Work\whitelist.json"; $bl = "$Work\blacklist.json"
 [IO.File]::WriteAllText($wl, (@{ schema = 1; entries = @(@{ sha256 = $hOwn; comment = "smoke: own app" }) } | ConvertTo-Json -Depth 5))
-[IO.File]::WriteAllText($bl, (@{ schema = 1; entries = @(@{ path = "$lst\*.exe"; comment = "smoke: no exe here" }, @{ sha256 = $hBad; comment = "smoke: known bad" }) } | ConvertTo-Json -Depth 5))
+[IO.File]::WriteAllText($bl, '{"schema": 1, "entries": [{"path": "C:\\Users\\*\\Downloads\\*.exe"}]}')
 $badList = "$Work\bad-list.json"; [IO.File]::WriteAllText($badList, '{"schema": 1, "entries": [{"path": "%USERPROFILE%\\Downloads\\*.exe"}]}')
 # the organisation's list mirror (a local folder here): a new org key, the white list signed with it
 $du = "$Work\pkg\updater\docscan-updater.exe"
@@ -50,12 +50,15 @@ $keyOut = & $du -NewListKey -Out "$Work\org-lists.key" 2>&1 | % { "$_" }
 $orgPub = @($keyOut | ? { $_ -match '^ed25519:' })[0]
 if (-not $orgPub) { Fail "-NewListKey printed no public key: $keyOut" }
 Copy-Item $wl "$orgDir\whitelist.json"
-$signOut = & $du -SignList "$orgDir\whitelist.json" -Kind white -Key "$Work\org-lists.key" 2>&1 | % { "$_" }
+$signOut = & $du -SignList "$orgDir\whitelist.json" -Key "$Work\org-lists.key" 2>&1 | % { "$_" }
 if ($LASTEXITCODE) { Fail "-SignList: $signOut" } else { "org lists: $signOut" }
 
 # a clean stand: any DocScan left on it (an interrupted run, a manual install with its own updater, rules, lists) is
 # removed first - the run tests a fresh install of ITS package, nothing else
 & powershell -NoProfile -ExecutionPolicy Bypass -File "$Repo\docscan-project\ci\clean_docscan.ps1" 2>&1 | % { "  $_" }
+# a black list left by an older version: install.ps1 must delete it
+New-Item -ItemType Directory -Force "$env:ProgramData\DocScan\lists" | Out-Null
+Copy-Item $bl "$env:ProgramData\DocScan\lists\blacklist.json"
 # install on the clean machine; watch only the test inbox. Updates: mode marker - the update
 # service runs (checked below) but does nothing without a marker; github would "update" this CI build (no vX.Y.Z)
 # to the latest release in the middle of the test
@@ -159,13 +162,29 @@ for ($t = 0; $t -lt 90 -and -not $critLine; $t += 3) {   # the line comes after 
 }
 if ($critN -and $critLine -notmatch 'critical: rules') { Fail "the rules package has $critN critical .yar, but the watcher says: $critLine" }
 else { "critical: $critN file(s) in the rules package - $($critLine -replace '^.*?(critical: )', '$1')" }
+# encrypted store (services/pkg/dsenc): no rule file and no compiled rules in clear - an antivirus must find nothing in
+# DocScan's folders; and DocScan adds no Defender exclusions for them any more.
+$magic = "68,83,69,78,67,1,13,10"   # "DSENC\x01\r\n"
+function Test-Sealed($f) { $fs = [IO.File]::OpenRead($f); try { $b = New-Object byte[] 8; $n = $fs.Read($b, 0, 8) } finally { $fs.Close() }; ($n -eq 8) -and (($b -join ",") -eq $magic) }
+$ruleFiles = @(Get-ChildItem "$env:ProgramW6432\DocScan\rules" -Recurse -File -EA SilentlyContinue | ? { $_.Extension -in ".yar", ".yara", ".rule" })
+$clear = @($ruleFiles | ? { -not (Test-Sealed $_.FullName) })
+if (-not $ruleFiles.Count) { Fail "no rule files under rules\" }
+elseif ($clear.Count) { Fail "$($clear.Count) of $($ruleFiles.Count) rule file(s) in clear, e.g. $($clear[0].FullName)" }
+else { "encrypted: $($ruleFiles.Count) rule file(s)" }
+$yarc = "$env:ProgramData\DocScan\results\rules.yarc"
+for ($t = 0; $t -lt 60 -and -not (Test-Path $yarc); $t += 3) { Start-Sleep 3 }
+if (-not (Test-Path $yarc)) { Fail "no $yarc" } elseif (-not (Test-Sealed $yarc)) { Fail "$yarc is in clear" } else { "encrypted: rules.yarc" }
+try { $ex = @((Get-MpPreference -EA Stop).ExclusionPath) } catch { $ex = @() }
+$dsEx = @($ex | ? { $_ -like "$env:ProgramW6432\DocScan*" -or $_ -like "$env:ProgramData\DocScan*" })
+if ($dsEx.Count) { Fail "Defender exclusions for DocScan are still set: $($dsEx -join ', ')" } else { "antivirus: no exclusions for DocScan" }
 $ul = "$env:ProgramData\DocScan\results\updater.log"
 if (Test-Path $ul) { "updater.log: " + (Get-Content $ul -Tail 1) } else { Fail "no $ul - the updater did not start" }
 
-# lists installed; a broken list is refused by the same check the watcher uses
-foreach ($f in "whitelist.json", "blacklist.json") { if (-not (Test-Path "$env:ProgramData\DocScan\lists\$f")) { Fail "no lists\$f" } }
-$chk = & "$env:ProgramW6432\DocScan\updater\docscan-updater.exe" -CheckList black $badList 2>&1 | % { "$_" }
-if ($LASTEXITCODE -ne 1) { Fail "-CheckList accepted a broken list: $chk" } else { "lists: installed; broken list refused - $chk" }
+# exceptions installed, the old black list gone; a broken list is refused by the same check the watcher uses
+if (-not (Test-Path "$env:ProgramData\DocScan\lists\whitelist.json")) { Fail "no lists\whitelist.json" }
+if (Test-Path "$env:ProgramData\DocScan\lists\blacklist.json") { Fail "the old lists\blacklist.json was not removed" }
+$chk = & "$env:ProgramW6432\DocScan\updater\docscan-updater.exe" -CheckList $badList 2>&1 | % { "$_" }
+if ($LASTEXITCODE -ne 1) { Fail "-CheckList accepted a broken list: $chk" } else { "exceptions: installed, old blacklist.json removed; broken list refused - $chk" }
 # signed list from the organisation's mirror: DocScanUpdater -Once installs it, refuses a forged one
 $upd = "$env:ProgramW6432\DocScan\updater\docscan-updater.exe"
 & $upd -Once 2>&1 | Out-Null
@@ -207,28 +226,28 @@ foreach ($s in $samples) {
   "{0,-6} {1,-24} verdict {2,-6} expected {3,-6} {4}" -f $(if ($ok) { "ok" } else { "FAIL" }), $s, $r.verdict, $expected[$s], ($r.errors -join "; ")
   if (-not $ok) { $failed = $true }
 }
-# lists decide before the scan: .exe in the banned folder -> HIGH; our own app there -> allowed; a known bad file -> HIGH
+# exceptions decide before the scan: our own app -> INFO by the exception (not scanned); any other exe -> scanned
 $mark2 = (Get-Item $results).Length
 [IO.File]::WriteAllText("$lst\setup.exe", "unknown installer " + [guid]::NewGuid())
 Copy-Item $ownApp "$lst\own-app.exe"
-Copy-Item $badFile "$lst\bad.dll"
 $hits = @{}
 $deadline = (Get-Date).AddSeconds($TimeoutSec)
-while ((Get-Date) -lt $deadline -and $hits.Count -lt 3) {
+while ((Get-Date) -lt $deadline -and $hits.Count -lt 2) {
   Start-Sleep 3
   $fs = [IO.File]::Open($results, 'Open', 'Read', 'ReadWrite'); [void]$fs.Seek([Math]::Min($mark2, $fs.Length), 'Begin')
   $tail = (New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)).ReadToEnd(); $fs.Close()
   foreach ($l in ($tail -split "`n")) {
     if ($l -notlike '{*') { continue }
     try { $r = $l | ConvertFrom-Json } catch { continue }
-    if ($r.docfile.path -like "$lst\*" -and $r.list) { $hits[$r.docfile.name] = $r }
+    if ($r.docfile.path -like "$lst\*") { $hits[$r.docfile.name] = $r }
   }
 }
-foreach ($c in @(@("setup.exe", "black", "HIGH", "path"), @("own-app.exe", "white", "INFO", "sha256"), @("bad.dll", "black", "HIGH", "sha256"))) {
-  $r = $hits[$c[0]]
-  if (-not $r -or $r.list.list -ne $c[1] -or $r.verdict -ne $c[2] -or $r.list.by -ne $c[3]) { Fail "lists: $($c[0]) must be $($c[1]) / $($c[2]) by $($c[3]), got $($r.list.list) / $($r.verdict) by $($r.list.by)" }
-  else { "lists: $($c[0]) -> $($r.verdict) | $($r.summary)" }
-}
+$r = $hits["own-app.exe"]
+if (-not $r -or $r.list.list -ne "white" -or $r.verdict -ne "INFO" -or $r.list.by -ne "sha256") { Fail "exceptions: own-app.exe must be white / INFO by sha256, got $($r.list.list) / $($r.verdict) by $($r.list.by)" }
+else { "exceptions: own-app.exe -> $($r.verdict) | $($r.summary)" }
+$r = $hits["setup.exe"]
+if (-not $r -or $r.list -or -not $r.verdict) { Fail "exceptions: setup.exe (no exception) must be scanned without a list, got $($r.list.list) / $($r.verdict)" }
+else { "exceptions: setup.exe (no exception) -> scanned, $($r.verdict)" }
 
 # recovery: the watcher process is killed (a crash) -> Windows starts the service again (sc failure: after 10 s)
 $p0 = (Get-CimInstance Win32_Service -Filter "Name='DocScanWatcher'").ProcessId
@@ -245,6 +264,36 @@ if ($p0) {
 } else { Fail "the service has no process" }
 $log = "$env:ProgramData\DocScan\results\watcher.log"
 if (Test-Path $log) { "--- watcher.log (tail)"; Get-Content $log -Tail 6 | % { "  $_" } }
+
+# portable DocScan (DOCSCAN.md#portable): make-portable.ps1 from the package -> a "stick" folder; docscan.exe -Detect
+# leaves the document as it is, -Disarm cures it and keeps the original encrypted in quarantine\ on the "stick"
+if ($Rules) {
+  $usb = "$Work\usb\DocScan"; $pd = "$Work\pdocs"; $doc = "macro_deep_shell.docm"
+  New-Item -ItemType Directory -Force $pd | Out-Null
+  Copy-Item "$Repo\docscan-project\test-samples\generated\$doc" $pd
+  $sha0 = (Get-FileHash "$pd\$doc").Hash
+  $mo = & powershell -NoProfile -ExecutionPolicy Bypass -File "$Work\pkg\make-portable.ps1" -Target $usb -Rules $Rules 2>&1 | % { "$_" }
+  if ($LASTEXITCODE -or -not (Test-Path "$usb\docscan.exe")) { Fail "make-portable.ps1: $(($mo | Select -Last 3) -join ' | ')" }
+  else {
+    $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    $po = & "$usb\docscan.exe" -ScanPath $pd -Detect 2>&1 | % { "$_" }; $prc = $LASTEXITCODE
+    $ErrorActionPreference = $eap
+    $run = Get-ChildItem "$usb\results" -Directory | ? { $_.Name -ne "scan" } | Sort Name | Select -Last 1
+    if ($prc -ne 3) { Fail "portable -Detect: exit $prc, want 3 (threat): $(($po | Select -Last 4) -join ' | ')" }
+    elseif (-not $run -or -not (Select-String -LiteralPath "$($run.FullName)\report.txt" -Pattern $doc -SimpleMatch -Quiet)) { Fail "portable -Detect: no $doc in report.txt" }
+    elseif ((Get-FileHash "$pd\$doc").Hash -ne $sha0) { Fail "portable -Detect changed the document" }
+    else {
+      $ErrorActionPreference = "Continue"
+      $po = & "$usb\docscan.exe" -ScanPath $pd -Disarm 2>&1 | % { "$_" }; $prc = $LASTEXITCODE
+      $ErrorActionPreference = $eap
+      $run = Get-ChildItem "$usb\results" -Directory | ? { $_.Name -ne "scan" } | Sort Name | Select -Last 1
+      $q = @(Get-ChildItem "$($run.FullName)\quarantine" -File -EA SilentlyContinue)
+      if ($prc -ne 3 -or (Get-FileHash "$pd\$doc").Hash -eq $sha0) { Fail "portable -Disarm: exit $prc, document changed: $((Get-FileHash "$pd\$doc").Hash -ne $sha0)" }
+      elseif ($q.Count -ne 1 -or -not (Test-Sealed $q[0].FullName)) { Fail "portable -Disarm: quarantine $($q.Count) file(s), want 1 encrypted" }
+      else { "portable: make-portable ok; -Detect found $doc (unchanged); -Disarm cured it, original encrypted in quarantine on the stick" }
+    }
+  }
+}
 
 # remove DocScan again: the stand stays clean for the next run
 & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramW6432\DocScan\uninstall.ps1" -Purge 2>&1 | % { "  $_" }

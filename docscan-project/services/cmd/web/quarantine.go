@@ -1,11 +1,11 @@
 package main
 
-// Сторінка «Карантин» — файли <DataDir>\quarantine\<ім'я>.<N>.docscan-bak. Їх кладе watcher (заблоковані,
+// Сторінка «Карантин» — файли <DataDir>\quarantine\<ім'я>.<N>.docscan-bak. Їх кладе watcher (небезпечні файли,
 // -QuarantineGeneral) або модуль docscan (LNK, небезпечні PDF / старі документи — файл прибрано; документ,
 // що лікується, — тут оригінал до знешкодження). Звідки і чому — із запису виявлення з тим самим sha256 (запис
 // рахує sha256 файлу ДО знешкодження = sha256 копії).
 //
-// Повернути: спершу запис у дозволені цього ПК (шлях + sha256 — інакше watcher одразу забере файл знову), потім файл
+// Повернути: спершу запис у винятки цього ПК (шлях + sha256 — інакше watcher одразу забере файл знову), потім файл
 // на місце. Знешкоджений документ замінюється оригіналом лише за явним підтвердженням. Видалити — копія зникає
 // назавжди. Усе — записи аудиту для Wazuh. Опис: docscan-project/DOCSCAN.md#web.
 
@@ -43,7 +43,7 @@ func cachedSHA(p string, st os.FileInfo) (string, error) {
 	if ok {
 		return h, nil
 	}
-	h, err := fileSHA(p)
+	h, err := bakSHA(p)
 	if err == nil {
 		shaCache.Lock()
 		if len(shaCache.m) > 20000 {
@@ -154,7 +154,7 @@ func (s *server) quarantineDelete(q *req) {
 		s.back(q, "/quarantine", "не видалено: позначте «так, видалити назавжди»")
 		return
 	}
-	h, _ := fileSHA(p)
+	h, _ := bakSHA(p)
 	if err := os.Remove(p); err != nil {
 		s.back(q, "/quarantine", "не видалено: "+err.Error())
 		return
@@ -203,12 +203,12 @@ func (s *server) quarantineRestore(q *req) {
 		}
 		replace = true
 	}
-	// 1) запис у дозволені: шлях + sha256 (або лише шлях), 2) файл на місце
+	// 1) запис у винятки: шлях + sha256 (або лише шлях), 2) файл на місце
 	e := orglists.Entry{Path: dst, SHA256: it.SHA, Comment: "restored from the quarantine: " + it.Orig, Added: time.Now().Format("2006-01-02"), By: AdminUser}
 	if q.r.FormValue("mode") == "path" {
 		e.SHA256 = ""
 	}
-	if err := s.addLocal(q, "white", e); err != nil {
+	if err := s.addLocal(q, e); err != nil {
 		s.back(q, "/quarantine", "не повернуто: "+err.Error())
 		return
 	}
@@ -218,5 +218,5 @@ func (s *server) quarantineRestore(q *req) {
 		return
 	}
 	s.audit(q.r, AdminUser, "restored", fmt.Sprintf("%s -> %s%s", it.Name, dst, map[bool]string{true: " (replaced the disarmed copy)", false: ""}[replace]))
-	s.back(q, "/quarantine", "повернуто: "+dst+" (і додано в дозволені)")
+	s.back(q, "/quarantine", "повернуто: "+dst+" (і додано у винятки)")
 }

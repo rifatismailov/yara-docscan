@@ -4,11 +4,13 @@
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1 -WatchPath 'C:\Users','D:\Shares'
 #   powershell -ExecutionPolicy Bypass -File .\install.ps1 -DetectOnly       # pilot: alerts only, files are not changed
-#   ... -NoAvExclusion   - do not add Microsoft Defender exclusions (added by default)
+#   ... -NoAvExclusion   - obsolete, ignored: DocScan adds no antivirus exclusions (its files are stored encrypted)
 #
 # What it does:
 #   1) verifies the package SHA256SUMS.txt;
-#   1b) Microsoft Defender exclusions for -InstallDir and -DataDir (-NoAvExclusion skips); ESET - warning only;
+#   1b) NO antivirus exclusions: the rules, the compiled rules, the quarantine and the macro store are stored encrypted
+#      (services/pkg/dsenc) - an antivirus finds no signatures / malicious content in DocScan's folders; files of an
+#      older version in clear are encrypted (docscan-updater -EncryptOld) and the Defender exclusions it added removed;
 #   2) copies bin\, watcher\, updater\ to -InstallDir (default C:\Program Files\DocScan); the rules come from
 #      -Rules (a yara-docscan-rules bundle, with critical\*.yar) or stay as installed;
 #   3) creates -DataDir (C:\ProgramData\DocScan): results\, quarantine\, macros\ - access for SYSTEM + Administrators only;
@@ -34,7 +36,7 @@
 #      them; otherwise the rules of this package (old packages only - packages come without rules); no rules - not installed;
 #   8) the update service "DocScan Updater" (DocScanUpdater, updater\docscan-updater.exe): how it updates is in
 #      <DataDir>\update\updater.json, written from -UpdateMode (github | mirror | marker | off), -UpdateMirror,
-#      -ListsUrl / -ListsKey / -ListsEveryHours (the organisation's signed white / black lists),
+#      -ListsUrl / -ListsKey / -ListsEveryHours (the organisation's signed exceptions),
 #      -UpdateMarker, -UpdateEveryHours, -UpdateWindow (only when given, or on the first install: github); or the whole
 #      file at once: -UpdateConfig <updater.json: file, UNC or URL> (the organisation's mirror, keys, lists), checked by
 #      docscan-updater -CheckConfig; -Update* / -Lists* given next to it change it. It installs
@@ -54,15 +56,15 @@ param(
   [string]  $DataDir    = "$env:ProgramData\DocScan",
   [string[]]$WatchPath  = @("C:\Users"),
   [switch]  $QuarantineGeneral,   # exe/scripts/archives matching vendor rules -> quarantine
-  [switch]  $NoAvExclusion,       # do NOT add Defender exclusions (if a central policy sets them)
+  [switch]  $NoAvExclusion,       # obsolete, ignored: no antivirus exclusions are added any more
   [switch]  $DetectOnly,          # detection and alerts only: files are NOT disarmed or quarantined (pilot)
   [string]  $MacroUpload = "",    # collector URL for the extracted macro code (POST), e.g. http://<server>:8080; empty - local only
   [switch]  $NoCritical,          # turn the critical-information check off on this PC (the critical rules come with the rules
                                   # package: rules\critical\*.yar; without this switch the check runs on every PC)
-  [string]  $Whitelist = "",      # white list of the organisation (whitelist.json) -> <DataDir>\lists\; empty - keep the installed one
-  [string]  $Blacklist = "",      # black list of the organisation (blacklist.json) -> <DataDir>\lists\; empty - keep the installed one
-  [switch]  $NoWhitelist,         # remove the white list
-  [switch]  $NoBlacklist,         # remove the black list
+  [string]  $Whitelist = "",      # exceptions of the organisation (whitelist.json) -> <DataDir>\lists\; empty - keep the installed one
+  [switch]  $NoWhitelist,         # remove the exceptions of the organisation
+  [string]  $Blacklist = "",      # obsolete (the black list was removed in v1.0.11): accepted and ignored
+  [switch]  $NoBlacklist,         # obsolete: accepted and ignored
   [switch]  $NoStart,             # register, but do not start now
   [ValidateSet("go", "ps")]
   [string]  $WatcherEngine = "go", # go = docscan-watcher.exe (parallel scans); ps = the old PowerShell script (fallback)
@@ -78,8 +80,8 @@ param(
   [string]  $UpdateMarker = "",   # mode marker: the file an agent writes (default <DataDir>\update\update.json)
   [double]  $UpdateEveryHours = 0, # github / mirror: how often to check (default 6)
   [string]  $UpdateWindow = "",   # install updates only at this time, e.g. 22:00-06:00
-  [string]  $ListsUrl = "",       # the organisation's mirror with signed whitelist.json / blacklist.json (+ .sig): https://... or
-                                  # \\server\share\docscan; DocScanUpdater checks it daily. Empty - lists only by hand
+  [string]  $ListsUrl = "",       # the organisation's mirror with a signed whitelist.json (+ .sig): https://... or
+                                  # \\server\share\docscan; DocScanUpdater checks it daily. Empty - exceptions only by hand
   [string[]]$ListsKey = @(),      # public key(s) the organisation signs its lists with (ed25519:..., docscan-updater -NewListKey)
   [double]  $ListsEveryHours = 0, # how often to check the lists (default 24)
   [string]  $ListsToken = "",     # a closed mirror (Forgejo with sign-in, a private repository): read-only token -> lists.token
@@ -245,28 +247,7 @@ if ($oldTasks.Count -or $oldSvc -or $oldProcs.Count) {
   Start-Sleep 1
 }
 
-# --- 2b. antivirus exclusions (BEFORE copying - the rule files contain strings from malicious samples) ---
-# Defender: Add-MpPreference -ExclusionPath. The risk is small: $DataDir is closed to everyone except SYSTEM and
-# Administrators (step 4), $InstallDir has the normal Program Files permissions. ESET cannot be configured from a
-# local script (settings are password-protected / ESET PROTECT) - warning only.
-if (-not $NoAvExclusion) {
-  Step "antivirus: exclusions for $InstallDir and $DataDir"
-  if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
-    try {
-      Add-MpPreference -ExclusionPath $InstallDir, $DataDir -ErrorAction Stop
-      $ex = @((Get-MpPreference -ErrorAction Stop).ExclusionPath)
-      if ($ex -contains $InstallDir -and $ex -contains $DataDir) { Write-Host "  Microsoft Defender: exclusions added" }
-      else { Write-Host "  Microsoft Defender: exclusions not visible - probably managed by a policy (GPO/Intune); add them there" -ForegroundColor Yellow }
-    } catch {
-      Write-Host "  Microsoft Defender: could not add exclusions ($($_.Exception.Message)) - add them by policy" -ForegroundColor Yellow
-    }
-  } else {
-    Write-Host "  Microsoft Defender is not available on this machine - skipped" -ForegroundColor Yellow
-  }
-  if (Get-Service -Name ekrn -ErrorAction SilentlyContinue) {
-    Write-Host "  ESET detected: add exclusions for $InstallDir and $DataDir with an ESET PROTECT policy" -ForegroundColor Yellow
-  }
-}
+# --- 2b. no antivirus exclusions any more: DocScan's own files are stored encrypted (step 4f) ---
 
 # --- 3. program files ---
 Step "copying to $InstallDir"
@@ -317,15 +298,19 @@ foreach ($sid in "S-1-5-18", "S-1-5-32-544") {  # SYSTEM, Administrators
 }
 Set-Acl -Path $DataDir -AclObject $acl   # results\ and quarantine\ inherit these permissions
 
-# white / black lists of the organisation (deploy\README.txt, "White and black lists"): the watcher applies them before
-# the scan and re-reads them when they change. Not part of the package; an update keeps them. Only SYSTEM /
+# exceptions of the organisation (deploy\README.txt, "Exceptions"): files the watcher does not scan; everything else is
+# checked by the YARA rules. Re-read when they change. Not part of the package; an update keeps them. Only SYSTEM /
 # Administrators can change them (DataDir ACL). Checked with docscan-updater -CheckList - the code the watcher uses.
+# The black list was removed (v1.0.11): its files of an older install are deleted, -Blacklist / -NoBlacklist ignored.
 $listsDir = "$DataDir\lists"
 $whiteFile = "$listsDir\whitelist.json"
-$blackFile = "$listsDir\blacklist.json"
 New-Item -ItemType Directory -Force $listsDir | Out-Null
-foreach ($l in @(@{ Src = $Whitelist; No = $NoWhitelist; Dst = $whiteFile; Name = "white list"; Kind = "white" },
-                 @{ Src = $Blacklist; No = $NoBlacklist; Dst = $blackFile; Name = "black list"; Kind = "black" })) {
+if ($Blacklist -or $NoBlacklist) { Write-Warning "-Blacklist / -NoBlacklist: the black list was removed in v1.0.11 - ignored" }
+foreach ($n in "blacklist.json", "blacklist.json.sig", "blacklist.json.prev", "blacklist.local.json", "blacklist.local.json.prev") {
+  $f = Join-Path $listsDir $n
+  if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force -EA SilentlyContinue; Write-Host "  removed $f (the black list is no longer used)" }
+}
+foreach ($l in @(@{ Src = $Whitelist; No = $NoWhitelist; Dst = $whiteFile; Name = "exceptions"; Kind = "white" })) {
   if ($l.No) { Remove-Item -LiteralPath $l.Dst -Force -EA SilentlyContinue; continue }
   if (-not $l.Src) { continue }
   if (-not (Test-Path -LiteralPath $l.Src -PathType Leaf)) { Fail "$($l.Name) not found: $($l.Src)" }
@@ -470,6 +455,34 @@ if (Test-Path -LiteralPath $pkgPolicy) {
 }
 Remove-Item -LiteralPath "$DataDir\policy" -Recurse -Force -EA SilentlyContinue
 
+# --- 4f. encrypted store (services/pkg/dsenc): what an older version kept in clear - the rules (rules, rules.prev,
+# the cached rules packages), the quarantine, the macro store - is encrypted in place; only then the Defender
+# exclusions an older install added for $InstallDir / $DataDir are removed (in that order: an antivirus must never see
+# the old files in clear). ESET / central policies: exclusions set there are the organisation's, not touched.
+Step "encrypted store: no antivirus exclusions"
+$upd = "$InstallDir\updater\docscan-updater.exe"
+if (Test-Path $upd) {
+  $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+  $eo = & $upd -EncryptOld -InstallDir $InstallDir -DataDir $DataDir 2>&1 | % { "$_" }
+  $erc = $LASTEXITCODE; $ErrorActionPreference = $eap
+  if ($erc -ne 0) {
+    Write-Host "  $($eo -join ' ')" -ForegroundColor Yellow
+    Write-Host "  some old files are still in clear - the old Defender exclusions are KEPT for now" -ForegroundColor Yellow
+  } else {
+    Write-Host "  $($eo -join ' ')"
+    if (Get-Command Remove-MpPreference -ErrorAction SilentlyContinue) {
+      $had = @()
+      try { $had = @((Get-MpPreference -ErrorAction Stop).ExclusionPath) } catch { }
+      foreach ($x in @($InstallDir, $DataDir)) {
+        if ($had -contains $x) {
+          Remove-MpPreference -ExclusionPath $x -EA SilentlyContinue
+          Write-Host "  Microsoft Defender: exclusion removed - $x"
+        }
+      }
+    }
+  }
+}
+
 # --- 5. self-test ---
 Step "self-test"
 $yara  = "$InstallDir\bin\yara64.exe"
@@ -507,7 +520,7 @@ if ($WatcherEngine -eq "go") {
   if ($QuarantineGeneral) { $goArgs += "-QuarantineGeneral" }
   if ($DetectOnly) { $goArgs += "-NoDisarm" }
   if ($MacroUpload) { $goArgs += "-MacroUpload", (Q $MacroUpload) }
-  $goArgs += "-Whitelist", (Q $whiteFile), "-Blacklist", (Q $blackFile)   # re-read when changed; a missing file = no list
+  $goArgs += "-Whitelist", (Q $whiteFile)   # + whitelist.local.json next to it; re-read when changed; a missing file = none
   if (-not $NoCritical) { $goArgs += "-CriticalRules", (Q $critRules), "-CriticalOut", (Q "$DataDir\critical\critical.json") }
   if ($Workers -gt 0) { $goArgs += "-Workers", $Workers }
   $bin = (Q "$InstallDir\watcher\docscan-watcher.exe") + " " + ($goArgs -join " ")
@@ -595,12 +608,12 @@ $keepParams = [ordered]@{
 # UTF-8 without BOM (Write-Text): docscan-updater (Go) reads these files
 Write-Text $InstallJson ([ordered]@{ installed = $verTitle; version = $relVer; time = (Get-Date).ToString("s"); history = $hist; params = $keepParams } | ConvertTo-Json -Depth 4)
 # settings.json (read by the watcher over its service parameters; the web interface edits it): the mode, folders and
-# workers of THIS install, so a value set earlier in the web interface does not override the installer. The black
-# list pause (blacklist_paused_*) set in the web interface stays.
+# workers of THIS install, so a value set earlier in the web interface does not override the installer. The automatic
+# scan of removable media (usb_scan) set in the web interface stays.
 $setFile = Join-Path $DataDir "settings.json"
 $set = [ordered]@{}
 if (Test-Path -LiteralPath $setFile) {
-  try { $o = Get-Content -LiteralPath $setFile -Raw | ConvertFrom-Json; foreach ($k in "blacklist_paused_until", "blacklist_paused_by") { if ($o.$k) { $set[$k] = [string]$o.$k } } } catch { }
+  try { $o = Get-Content -LiteralPath $setFile -Raw | ConvertFrom-Json; foreach ($k in @("usb_scan")) { if ($o.$k) { $set[$k] = [string]$o.$k } } } catch { }
 }
 $set.detect_only = [bool]$DetectOnly; $set.watch_path = @($WatchPath); $set.workers = [int]$Workers
 Write-Text $setFile ($set | ConvertTo-Json -Depth 3)
@@ -778,7 +791,7 @@ else { Write-Host "  Wazuh:      NO AGENT ($ossecConf not found) - results stay 
 Write-Host ("  policy:     $InstallDir\rules\docscan-policy.yar  (after a change: " + $(if ($WatcherEngine -eq "go") { "Restart-Service $SvcName" } else { "Restart-ScheduledTask '$TaskName'" }) + ")")
 $rv = if (Test-Path "$InstallDir\rules\VERSION.txt") { [string](Get-Content "$InstallDir\rules\VERSION.txt" -TotalCount 1) } else { "from the program package" }
 Write-Host "  rules:      $InstallDir\rules ($rv)"
-Write-Host ("  lists:      white " + $(if (Test-Path -LiteralPath $whiteFile) { $whiteFile } else { "-" }) + ", black " + $(if (Test-Path -LiteralPath $blackFile) { $blackFile } else { "-" }) + $(if ($listsUrlNow) { "; updated daily from $listsUrlNow" } else { "" }))
+Write-Host ("  exceptions: " + $(if (Test-Path -LiteralPath $whiteFile) { $whiteFile } else { "-" }) + $(if ($listsUrlNow) { "; updated daily from $listsUrlNow" } else { "" }))
 Write-Host ("  updates:    " + $(if ((Test-Path -LiteralPath $updExe) -and ($updMode -ne "off" -or $listsUrlNow)) { "service $UpdSvc, mode $updMode ($updCfg); records: $DataDir\results\docscan-updates.json" } else { "off" }))
 Write-Host "  commands:   docscan-watcher, docscan-web, docscan-updater (in PATH; open a new console)"
 if ($webOn) {

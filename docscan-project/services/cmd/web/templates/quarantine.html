@@ -1,8 +1,8 @@
 {{define "quarantine"}}{{template "head" .}}
 {{$p := .}}{{with .Data}}
 <h1>Карантин</h1>
-<p class="hint">{{.Dir}} · {{len .Items}} файл(ів), {{mb .Bytes}}. Файли, які DocScan прибрав (заблоковані, LNK, небезпечні документи), і
-оригінали документів до знешкодження. «Повернути» спершу додає файл у дозволені (шлях + sha256), потім кладе на місце; «Видалити» — назавжди.</p>
+<p class="hint">{{.Dir}} · {{len .Items}} файл(ів), {{mb .Bytes}}. Файли, які DocScan прибрав (небезпечні файли, LNK, небезпечні документи), і
+оригінали документів до знешкодження. «Повернути» спершу додає файл у винятки (шлях + sha256), потім кладе на місце; «Видалити» — назавжди.</p>
 {{if .Items}}
 <table><tr><th>коли</th><th>файл і звідки</th><th>чому</th><th>розмір</th><th></th></tr>
 {{range .Items}}<tr>
@@ -14,7 +14,7 @@
 <td class="nowrap">{{mb .Size}}</td>
 <td class="qact">
 {{if .Rec}}<form method="post" action="/quarantine/restore" class="stack">{{template "csrf" $p}}<input type="hidden" name="name" value="{{.Name}}">
-  <select name="mode" title="що додати в дозволені"><option value="exact">лише цей файл</option><option value="path">будь-яка версія</option></select>
+  <select name="mode" title="що додати у винятки"><option value="exact">лише цей файл</option><option value="path">будь-яка версія</option></select>
   {{if ne .Rec.Disarm "quarantined"}}<label><input type="checkbox" name="replace"> замінити знешкоджену копію</label>{{end}}
   <div><button class="small">↩ Повернути</button></div></form>{{end}}
 <form method="post" action="/quarantine/delete" class="row">{{template "csrf" $p}}<input type="hidden" name="name" value="{{.Name}}">

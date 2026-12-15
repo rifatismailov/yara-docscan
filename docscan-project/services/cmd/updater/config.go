@@ -45,7 +45,7 @@ type Rules struct {
 	Mirror Mirror `json:"mirror"` // режим mirror: окрема тека з релізом правил; порожньо — та сама, що й для програми
 }
 
-// Lists — білий / чорний списки організації з ЇЇ дзеркала (lists.go): whitelist.json / blacklist.json + .sig,
+// Lists — винятки організації з ЇЇ дзеркала (lists.go): whitelist.json + .sig,
 // підписані ключем організації (public_keys — окремо від extra_public_keys: цей ключ не підпише програму).
 type Lists struct {
 	URL             string   `json:"url"`               // https://lists.org.local/docscan/ або \\server\share\docscan; "" — лише вручну

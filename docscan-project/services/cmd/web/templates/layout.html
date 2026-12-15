@@ -15,7 +15,7 @@
     <div class="grp">керування</div>
     <a href="/scan" {{if hasPrefix .Path "/scan"}}class="on"{{end}}>◎ Сканування</a>
     <a href="/mode" {{if eq .Path "/mode"}}class="on"{{end}}>⚙ Режим</a>
-    <a href="/exceptions" {{if hasPrefix .Path "/exceptions"}}class="on"{{end}}>✚ Дозволені й заблоковані</a>
+    <a href="/exceptions" {{if hasPrefix .Path "/exceptions"}}class="on"{{end}}>✚ Винятки</a>
     <a href="/quarantine" {{if hasPrefix .Path "/quarantine"}}class="on"{{end}}>☣ Карантин</a>
     <a href="/updates" {{if hasPrefix .Path "/updates"}}class="on"{{end}}>⟳ Оновлення</a>
   </nav>

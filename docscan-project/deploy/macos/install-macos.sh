@@ -90,6 +90,9 @@ if [ "$SRC" != "$INSTALL" ]; then
   done
 fi
 for d in results quarantine macros lists critical update web; do mkdir -p "$DATA/$d"; done
+# the black list was removed (v1.0.11): its files of an older install go
+rm -f "$DATA"/lists/blacklist.json "$DATA"/lists/blacklist.json.sig "$DATA"/lists/blacklist.json.prev \
+      "$DATA"/lists/blacklist.local.json "$DATA"/lists/blacklist.local.json.prev
 if [ "$USER_MODE" = 0 ]; then
   chown -R root:wheel "$INSTALL" "$DATA"
   chmod 755 "$INSTALL"
@@ -115,6 +118,8 @@ else
   step "rules: kept $(head -1 "$INSTALL/rules/VERSION.txt")"
 fi
 CRIT="$INSTALL/rules/critical"
+# files of an older version in clear (rules, quarantine, macro store) -> encrypted (services/pkg/dsenc)
+"$UPD" -EncryptOld -InstallDir "$INSTALL" -DataDir "$DATA" || echo "WARNING: some old DocScan files are still in clear" >&2
 
 # --- 3. launchd services ---
 plist() { # label, program, args...
@@ -148,7 +153,7 @@ args=()
 for p in "${WATCH[@]}"; do args+=(-WatchPath "$p"); done
 args+=(-Yara "$INSTALL/bin/yara" -Yarac "$INSTALL/bin/yarac" -Rules "$INSTALL/rules/docscan-index.yar")
 args+=(-OutDir "$DATA/results" -BackupDir "$DATA/quarantine" -MacroDir "$DATA/macros")
-args+=(-Whitelist "$DATA/lists/whitelist.json" -Blacklist "$DATA/lists/blacklist.json")
+args+=(-Whitelist "$DATA/lists/whitelist.json")   # exceptions (+ whitelist.local.json next to it)
 args+=(-Settings "$DATA/settings.json")
 [ -d "$CRIT" ] && args+=(-CriticalRules "$CRIT" -CriticalOut "$DATA/critical/critical.json")
 [ "$DETECT_ONLY" = 1 ] && args+=(-NoDisarm)

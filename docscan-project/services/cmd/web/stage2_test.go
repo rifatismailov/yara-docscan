@@ -57,15 +57,15 @@ func auditHas(t *testing.T, p paths, action string) string {
 	return ""
 }
 
-func TestModeAndPause(t *testing.T) {
+func TestMode(t *testing.T) {
 	_, p, do := signedIn(t)
 	os.WriteFile(filepath.Join(p.data, "install.json"), []byte(`{"installed":"DocScan v1.0.8","params":{"DetectOnly":false,"WatchPath":["C:\\Users"],"Workers":0,"OssecDir":"x"}}`), 0o644)
 	if w := do("GET", "/mode", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `value="detect"`) {
 		t.Fatalf("mode page %d", w.Code)
 	}
-	// the mode page has no folders / parallel scans any more (the installer sets them) and the pause buttons
-	if w := do("GET", "/mode", nil).Body.String(); strings.Contains(w, `name="watch"`) || strings.Contains(w, `name="workers"`) || !strings.Contains(w, `value="1h"`) {
-		t.Fatal("mode page: folders / workers shown or the pause buttons missing")
+	// the mode page has no folders / parallel scans (the installer sets them) and no black list pause
+	if w := do("GET", "/mode", nil).Body.String(); strings.Contains(w, `name="watch"`) || strings.Contains(w, `name="workers"`) || strings.Contains(w, `value="1h"`) {
+		t.Fatal("mode page: folders / workers / pause shown")
 	}
 	// detect-only: only the mode changes; folders and parallel scans set by the installer stay
 	os.WriteFile(p.settingsFile(), []byte(`{"watch_path":["C:\\Users","D:\\Share"],"workers":4}`), 0o644)
@@ -83,32 +83,14 @@ func TestModeAndPause(t *testing.T) {
 		t.Fatalf("install.json not synced (or other params lost): %v", ij["params"])
 	}
 	auditHas(t, p, "watcher-settings")
-	// pause 1 h, then resume
-	if w := do("POST", "/pause", url.Values{"for": {"1h"}}); w.Code != http.StatusSeeOther {
-		t.Fatalf("pause %d", w.Code)
+	// the old black list pause fields in settings.json: still readable, the page has no pause any more
+	os.WriteFile(p.settingsFile(), []byte(`{"detect_only":true,"blacklist_paused_until":"manual","blacklist_paused_by":"admin"}`), 0o644)
+	if _, err := readSettings(p); err != nil {
+		t.Fatalf("old settings.json: %v", err)
 	}
-	set, _ = readSettings(p)
-	if ps := pauseOf(set, time.Now()); !ps.On || ps.Manual || time.Until(ps.Until) < 50*time.Minute {
-		t.Fatalf("pause: %+v", ps)
+	if w := do("GET", "/", nil); w.Code != 200 || strings.Contains(w.Body.String(), "на паузі") {
+		t.Fatal("status page: a pause banner")
 	}
-	if !*set.DetectOnly || len(set.WatchPath) != 2 {
-		t.Fatal("the pause must keep the other settings")
-	}
-	if w := do("GET", "/", nil); !strings.Contains(w.Body.String(), "на паузі") {
-		t.Fatal("status page: no pause banner")
-	}
-	auditHas(t, p, "blacklist-paused")
-	do("POST", "/pause", url.Values{"for": {"manual"}})
-	set, _ = readSettings(p)
-	if set.BlacklistPausedUntil != "manual" {
-		t.Fatal("manual pause")
-	}
-	do("POST", "/pause", url.Values{"for": {"off"}})
-	set, _ = readSettings(p)
-	if set.BlacklistPausedUntil != "" || pauseOf(set, time.Now()).On {
-		t.Fatal("resume")
-	}
-	auditHas(t, p, "blacklist-resumed")
 }
 
 func TestUpdates(t *testing.T) {

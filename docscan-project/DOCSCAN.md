@@ -21,10 +21,11 @@
 | [Ядро: watcher і yara64](#watcher) | запуск, звідки файли, що сканується, обробка файлу, знешкодження, усі файли |
 | [Правила і політика](#rules) | політика `docscan-policy.yar`, файли правил |
 | [Третій прохід](#critical) | критична інформація для E5Search: як писати правила |
-| [Списки організації](#lists) | білий і чорний списки |
+| [Винятки](#lists) | файли, які DocScan не перевіряє |
 | [Служба оновлень](#updater) | DocScanUpdater: програма, правила, списки |
 | [Веб-інтерфейс](#web) | DocScanWeb: сторінки, файли, безпека |
 | [Wazuh](#wazuh) | агент, менеджер, поля подій |
+| [Портативний DocScan](#portable) | скан з флешки: на ПК нічого не встановлюється, результати — на флешці |
 | [Встановлення, тести, реліз](#deploy) | де що описано |
 | [Розробка: Mac і Windows](#dev) | що справжнє на Mac, що лише на ВМ |
 | [Код](#code) | путівник по коду: C, Go, PowerShell, рецепти, пастки |
@@ -87,11 +88,34 @@ Microsoft Defender зі свіжими сигнатурами спрацював
 DocScan — на **~176 HIGH і ~155 MEDIUM** (документи з активним вмістом, з них HIGH — вилікувано). Обидва
 однаково впізнали ті 4 DDE-документи: два незалежні шари ловлять ту саму техніку.
 
-На робочих машинах антивірус лишається. Щоб він не заважав DocScan (не блокував `yara64`, не видаляв
-оригінали з карантину DocScan, не сповільнював кожен скан), потрібні винятки: `install.ps1` сам додає
-винятки Microsoft Defender для `C:\Program Files\DocScan` і `C:\ProgramData\DocScan` (`-NoAvExclusion` —
-не додавати); для ESET — винятки тих самих тек і процесів `yara64.exe` / `yarac64.exe` політикою ESET
-PROTECT (`install.ps1`, [deploy/README.txt](deploy/README.txt)).
+На робочих машинах антивірус лишається, і **винятків для DocScan не потрібно**: усе, що в теках DocScan
+містить сигнатури чи шкідливий вміст, зберігається зашифрованим (див. нижче «Зашифроване сховище»), тож
+антивірус не бачить там ні правил, ні оригіналів з карантину. `-NoAvExclusion` — застарілий, ігнорується.
+
+<a id="dsenc"></a>
+#### Зашифроване сховище (правила, карантин, макроси)
+
+Vendor-правила YARA містять рядки зі шкідливих зразків, а карантин і сховище макросів — самі шкідливі
+документи й код; антивірус виявляв їх у теках DocScan. Тепер DocScan зберігає їх **зашифрованими** і
+розшифровує лише в пам'яті — винятки антивірусу не потрібні.
+
+| Що | Де | Хто шифрує | Хто читає |
+|---|---|---|---|
+| правила `*.yar` / `*.yara` / `*.rule` (і `critical/`) | `rules\`, `rules.prev\`, кеш пакетів оновлень | `cirun rules-release` — ще в `DocScan-rules.zip` | `yara64` / `yarac64` (`include` розгортаються в пам'яті) |
+| скомпільовані правила | `results\rules.yarc` | `yarac64 --docscan-encrypt` (watcher) | `yara64 -C` |
+| карантин `*.docscan-bak` | `quarantine\` | `yara64 --docscan-encrypt-store` (знешкодження), watcher (карантин цілого файлу) | веб «Карантин» (повернення, sha256) |
+| код макросів `*.vba.txt`, звіти `*.objects.txt` | `macros\` | `yara64 --docscan-encrypt-store` / watcher | веб «Документ», надсилання на колектор (відкритим текстом) |
+
+- **Формат** (C — `libyara/modules/docscan/dsenc.c`, `yara/docscan_enc.h`; Go — `services/pkg/dsenc`): `DSENC\x01\r\n`
+  (8 байт, вони ж AAD) | nonce 12 | шифротекст | тег GCM 16; AES-256-GCM, ключ вшитий в обидві реалізації. Імена файлів
+  не змінюються; відкриті правила (тести CI) читаються як раніше — формат визначається за сигнатурою.
+- **Це не секретність і не цілісність**: vendor-правила публічні, ключ — у бінарниках; мета — щоб вміст не
+  був відкритим текстом на диску. Цілісність правил — підпис ed25519 пакета.
+- **Оновлення зі старої версії**: `docscan-updater -EncryptOld -InstallDir <..> -DataDir <..>` шифрує на місці
+  старі відкриті правила, `rules.prev`, кеш пакетів, карантин і макроси, видаляє відкритий `rules.yarc`
+  (`install.ps1` крок 4f, `install-macos.sh`); watcher при старті теж дошифровує карантин і макроси. Лише після
+  успішного шифрування `install.ps1` прибирає винятки Defender, які додавала стара версія.
+- Збірка без OpenSSL (fuzz) зашифрованого не читає й не пише.
 
 ---
 
@@ -116,7 +140,7 @@ DocScan на ПК — це **три служби Windows** і **одна тек�
 |---|---|---|
 | `settings.json` | веб, `install.ps1` | watcher |
 | `lists\*.local.json` | веб | watcher |
-| `lists\whitelist.json`, `blacklist.json` | updater, `install.ps1` | watcher, веб |
+| `lists\whitelist.json` | updater, `install.ps1` | watcher, веб |
 | `update\updater.json`, `update\check-now` | веб, `install.ps1` | updater |
 | `scan\request-*.json`, `cancel-*` | веб, `docscan-watcher -ScanPath` | watcher |
 | `scan\status.json`, `history.json` | watcher | веб |
@@ -176,8 +200,7 @@ docscan-watcher.exe -WatchPath C:\Users
     -Rules       "C:\Program Files\DocScan\rules\docscan-index.yar"
     -OutDir      C:\ProgramData\DocScan\results
     -BackupDir   C:\ProgramData\DocScan\quarantine
-    -Whitelist   C:\ProgramData\DocScan\lists\whitelist.json
-    -Blacklist   C:\ProgramData\DocScan\lists\blacklist.json
+    -Whitelist   C:\ProgramData\DocScan\lists\whitelist.json   ← + whitelist.local.json поруч
     -CriticalRules "C:\Program Files\DocScan\rules\critical"
     -CriticalOut   C:\ProgramData\DocScan\critical\critical.json
     [-NoDisarm]                       ← лише повідомляти (install.ps1 -DetectOnly)
@@ -216,7 +239,6 @@ docscan-watcher.exe -WatchPath C:\Users
 |---|---|---|
 | файл створено, змінено, перейменовано в теці під наглядом | `Created`, `Changed`, `Renamed` | щойно Windows повідомила |
 | переповнився буфер подій Windows | `Rescan` | теки обходяться наново, береться все змінене з того моменту |
-| змінились списки організації / старт служби | `ListSweep` | обхід лише тек під масками шляхів чорного списку (`sweep.go`) |
 | знешкодити не вдалось, бо файл відкритий (наприклад у Word) | `DisarmRetry` | кожні 30 с протягом 60 хв, далі кожні 5 хв; переживає перезапуск (`retry.json`) |
 | файл заблокований довше 24 год | `DisarmPending` | запис для Wazuh: треба перевірити вручну |
 | скан на вимогу (веб або `-ScanDocs` / `-ScanPath`) | `DocsScan`, `PathScan` | запит у `scan\request-*.json` |
@@ -264,15 +286,10 @@ docscan-watcher.exe -WatchPath C:\Users
 
 1. **Дочекатися, поки файл допишуть:** його можна відкрити, і розмір не змінюється. Чекає до 60 с (`-ReadyTimeout`).
    Скани на вимогу не чекають: файл уже лежить на диску.
-2. **Розмір.** Понад 100 МБ — лише списки за шляхом, далі `SKIPPED`.
+2. **Розмір.** Понад 100 МБ — лише винятки за шляхом, далі `SKIPPED`.
 3. **sha256** вмісту.
-4. **Списки організації** (`lists.go`), до будь-якого скану, у такому порядку:
-   1. чорний за sha256 → `HIGH`, карантин;
-   2. білий (шлях, ціль ярлика, sha256) → `INFO`, не сканується;
-   3. чорний за шляхом або ціллю ярлика → `HIGH`, карантин.
-
-   Карантину немає в режимі «лише повідомляти» (`detect-only`) і на паузі чорного списку (`paused`): тоді лише запис.
-   Списки організації (`whitelist.json`, `blacklist.json`) і локальні списки ПК (`*.local.json`) діють разом.
+4. **Винятки** (`lists.go`), до будь-якого скану: збіг (шлях, ціль ярлика, sha256) → `INFO`, не сканується.
+   Винятки організації (`whitelist.json`) і цього ПК (`whitelist.local.json`) діють разом.
 5. **Кеш** (лише скани на вимогу): цей sha256 уже був чистим з цими правилами → `CACHED`, без yara64.
 6. **yara64** (нижче, «yara64: що він отримує і що робить»):
    - **документи** і **`.zip`**: повний розбір модулем docscan (для архіву — документи всередині), у повному режимі
@@ -305,8 +322,8 @@ docscan-watcher.exe -WatchPath C:\Users
 | `removed:remote-template` | прибрано віддалений шаблон |
 | `stripped:objupdate` | з RTF прибрано автооновлення OLE-об'єкта |
 | `deleted:lnk` | небезпечний ярлик видалено |
-| `quarantined` | файл цілком прибрано в карантин (небезпечний PDF, архів з небезпечним вмістом, файл з чорного списку) |
-| `detect-only` / `paused` | нічого не змінено: режим «лише повідомляти» або пауза чорного списку |
+| `quarantined` | файл цілком прибрано в карантин (небезпечний PDF, архів з небезпечним вмістом, загальний файл зі збігом правил при `-QuarantineGeneral`) |
+| `detect-only` | нічого не змінено: режим «лише повідомляти» (`paused` — у записах до v1.0.11: пауза чорного списку) |
 | `failed:...` | дія не вдалась; якщо файл відкритий — буде повтор |
 
 У режимі «лише повідомляти» (`-NoDisarm` або `detect_only` у `settings.json`) файли не змінюються взагалі.
@@ -374,9 +391,9 @@ yara64.exe -w --docscan-json
 | `quarantine\*.docscan-bak` | пише (сам і через yara64) | веб: повернути або видалити |
 | `macros\` | **пише** код VBA `<sha256>.vba.txt` і звіт про об'єкти `<sha256>.objects.txt` (разом зберігаються 90 днів, до 500 МБ: `-MacroKeepDays`, `-MacroMaxMB`); `sent.txt` — які коди VBA вже на колекторі; `extract-<N>.tmp`, `objects-<N>.tmp` | читає веб (сторінка «Об'єкти») |
 | `critical\critical.json` | **дописує** чергу третього проходу; `critical-<N>.part` — тимчасові | окрема програма відправки в E5Search |
-| `settings.json` | **читає**, перевіряє зміну раз на 5 с: режим, пауза чорного списку, режим флешок — одразу; теки й кількість сканувань — лише при старті | пишуть веб та `install.ps1` |
-| `lists\whitelist.json`, `blacklist.json` | **читає**, перечитує при зміні; зламаний файл не береться, лишається попередній | пише DocScanUpdater або `install.ps1` |
-| `lists\whitelist.local.json`, `blacklist.local.json` | **читає** так само | пише веб |
+| `settings.json` | **читає**, перевіряє зміну раз на 5 с: режим, режим флешок — одразу; теки й кількість сканувань — лише при старті | пишуть веб та `install.ps1` |
+| `lists\whitelist.json` | **читає**, перечитує при зміні; зламаний файл не береться, лишається попередній | пише DocScanUpdater або `install.ps1` |
+| `lists\whitelist.local.json` | **читає** так само | пише веб |
 | `scan\request-*.json`, `cancel-*` | **читає і видаляє** раз на 2 с | пишуть веб і `docscan-watcher -ScanPath` |
 | `scan\status.json`, `history.json` | **пише** хід сканів і останні 50 | читає веб |
 | `scan\cache.json` | пише і читає: sha256 файлів, що були чистими з цими правилами | — |
@@ -1009,84 +1026,84 @@ go run -C docscan-project/ci/cirun . rules-release --dir ~/yara-docscan-rules --
 
 <a id="lists"></a>
 
-## Списки організації: білий і чорний
+## Винятки
 
-Дві програми — дві задачі:
+Винятки — файли, які DocScan **не перевіряє**: своя програма за шляхом, ярлик на свою мережеву теку, конкретний файл
+за sha256. Усе інше перевіряють правила YARA. Чорного списку (і хеш-стрічок відомого шкідливого ПЗ) з v1.0.11
+немає: блокування запуску й відомі шкідливі файли — справа засобів Windows (AppLocker / WDAC) і антивіруса,
+DocScan перевіряє вміст правилами.
 
-| Програма | Що робить зі списками |
+| Програма | Що робить з винятками |
 |---|---|
-| **docscan-watcher.exe** (служба DocScanWatcher) | застосовує списки до кожного нового файлу **до** сканування; при старті й після кожної зміни списків — ще й до файлів, що вже лежать під масками чорного списку |
-| **docscan-updater.exe** (служба DocScanUpdater) | ставить списки з дзеркала організації (підпис, номер версії, бекап `.prev`); у адміністратора — команди `-CheckList`, `-NewListKey`, `-SignList` |
+| **docscan-watcher.exe** (служба DocScanWatcher) | застосовує винятки до кожного файлу **до** сканування |
+| **docscan-updater.exe** (служба DocScanUpdater) | ставить винятки організації з її дзеркала (підпис, номер версії, бекап `.prev`); у адміністратора — команди `-CheckList`, `-NewListKey`, `-SignList` |
+| **docscan-web.exe** (служба DocScanWeb) | сторінка «Винятки»: показує винятки організації, веде винятки цього ПК |
 
-Модуль YARA списків не знає. Списки лежать на ПК у `C:\ProgramData\DocScan\lists\` (`whitelist.json`,
-`blacklist.json`); організація веде їх сама. Формат і приклади — [deploy/README.txt](deploy/README.txt), розділ
-«Білий і чорний списки»; код — `services/pkg/orglists` (формат і зіставлення, спільний для обох програм),
-`services/cmd/watcher/lists.go`, `services/cmd/updater/lists.go`.
+Модуль YARA винятків не знає. На ПК вони лежать у `C:\ProgramData\DocScan\lists\`: `whitelist.json` — організації
+(з дзеркала або `install.ps1 -Whitelist`), `whitelist.local.json` — цього ПК (веб). Діють разом. Формат і приклади —
+[deploy/README.txt](deploy/README.txt), розділ «Винятки»; код — `services/pkg/orglists` (формат і зіставлення),
+`services/cmd/watcher/lists.go`, `services/cmd/updater/lists.go`, `services/cmd/web/lists.go`.
 
-Запис списку впізнає файл за одним або кількома полями (якщо кілька — мають збігтися всі):
+Запис впізнає файл за одним або кількома полями (якщо кілька — мають збігтися всі):
 
 | Поле | Що порівнюється | Приклад |
 |---|---|---|
-| `path` | де лежить файл (маска: `*` у межах теки, `**` будь-яка глибина, `**\` — нуль або більше тек, `?` один символ) | `C:\Users\*\Downloads\**\*.exe` (і `Downloads\a.exe`, і `Downloads\x\a.exe`) |
-| `lnk_target` | куди веде ярлик (мережева тека) | `\\fileserver\BIN\` |
+| `path` | де лежить файл (маска: `*` у межах теки, `**` будь-яка глибина, `**\` — нуль або більше тек, `?` один символ) | `C:\Program Files\Accounting\**\*.exe` |
+| `lnk_target` | куди веде ярлик (мережева тека `\\сервер\шара\`, не весь сервер) | `\\fileserver\BIN\` |
 | `sha256` | вміст файлу (хеш) | `3f5a98b1…` |
+
+Виняток не може охопити всі файли теки (`...\Downloads\*.*`, `...\*`): такий запис відхиляє і `-CheckList`, і
+веб, і watcher.
 
 ### Що робить watcher з новим файлом
 
 ```mermaid
 flowchart TD
     F([У теці, за якою стежить watcher, з'явився файл]) --> H["sha256 файлу"]
-    H --> B1{"чорний список:<br/>запис з sha256 збігся?"}
-    B1 -->|так| Q1["HIGH · карантин<br/>відомий шкідливий файл — завжди"]
-    B1 -->|ні| L{"це ярлик .lnk і в списках<br/>є записи з lnk_target?"}
+    H --> L{"це ярлик .lnk і у винятках<br/>є записи з lnk_target?"}
     L -->|так| T["yara64 без лікування:<br/>ціль ярлика зі звіту"]
     L -->|ні| W
-    T --> W{"білий список:<br/>запис збігся?"}
-    W -->|так| OK["INFO · дозволено білим списком<br/>файл НЕ сканується"]
-    W -->|ні| B2{"чорний список:<br/>path / lnk_target збігся?"}
-    B2 -->|так| Q2["HIGH · карантин"]
-    B2 -->|ні| S["звичайна перевірка yara64<br/>політика, правила, лікування"]
-    Q1 & OK & Q2 & S --> R[/"results\docscan-results.json · поле list → Wazuh"/]
+    T --> W{"виняток збігся?"}
+    W -->|так| OK["INFO · виняток<br/>файл НЕ сканується"]
+    W -->|ні| S["звичайна перевірка yara64<br/>політика, правила, лікування"]
+    OK & S --> R[/"results\docscan-results.json · поле list → Wazuh"/]
 ```
 
-Чому такий порядок: своя програма з `sha256` у білому списку проходить навіть з теки, де `*.exe` заборонені
-(чорний `path`), а відомий шкідливий файл (чорний `sha256`) не пройде ніколи — навіть якщо його помилково внесли в
-білий. На ПК з `-DetectOnly` замість карантину — лише повідомлення.
+У записі для Wazuh — `list: {list: "white", source: "mirror" | "local", entry, by, comment}`.
 
-**Файли, що вже лежать.** Watcher бачить нові й змінені файли. Щоб заборонений файл, який лежав до появи запису
-(чи до встановлення DocScan), не лишився непоміченим, при старті й після кожної зміни списків watcher обходить теки
-під масками `path` чорного списку і пропускає кожен такий файл тим самим шляхом (подія `ListSweep`; у watcher.log —
-`lists: existing files under the black list masks - N to check`). Обходяться лише ці теки, не весь диск. Записи без
-`path` (лише `sha256` / `lnk_target`) діють тільки на нових і змінених файлах.
+**Великі файли** (понад `-MaxSizeMB`) не скануються (`SKIPPED`); виняток за `path` / `lnk_target` до них
+застосовується (`INFO`), за `sha256` — ні: такі файли не хешуються.
 
-**Великі файли** (понад `-MaxSizeMB`) не скануються, але списки за `path` / `lnk_target` до них застосовуються
-(заборонений інсталятор на 200 МБ теж HIGH); записи за `sha256` — ні: такі файли не хешуються.
+**Перехід з v1.0.10 і старіших.** `install.ps1` / `install-macos.sh` і DocScanUpdater видаляють старі
+`blacklist.json`, `blacklist.local.json` (+ `.sig`, `.prev`). Параметри `-Blacklist` / `-NoBlacklist` інсталятора і
+`-Blacklist` watcher-а приймаються й ігноруються (стара команда служби запускається до переустановлення), поля
+`blacklist_paused_*` у `settings.json` — теж. `docscan-updater -CheckList black` / `-SignList -Kind black` —
+помилка.
 
-**Чого списки не роблять:** не забороняють запуск. Файл, який уже запустили, DocScan не зупиняє — він прибирає файл
-(карантин) і повідомляє; заборона запуску — AppLocker / WDAC або політика антивіруса.
-
-### Як списки потрапляють на ПК
+### Як винятки потрапляють на ПК
 
 ```mermaid
 flowchart LR
     subgraph ADM["Адміністратор організації"]
-        ED["whitelist.json · blacklist.json<br/>веде сам: path, lnk_target, sha256"]
+        ED["whitelist.json<br/>веде сам: path, lnk_target, sha256"]
         KEY{{"ключ організації<br/>docscan-updater -NewListKey<br/>секрет — у сейфі"}}
         SIGN["docscan-updater -SignList<br/>новий serial + .sig"]
         ED --> SIGN
         KEY -.->|підписує| SIGN
     end
     SIGN -->|"адміністратор кладе<br/>список + .sig"| MIR[("дзеркало організації<br/>https:// або \\\\сервер\\шара")]
-    ED -->|"або вручну:<br/>DocScan-Install.ps1 -Whitelist / -Blacklist"| LST
+    ED -->|"або вручну:<br/>DocScan-Install.ps1 -Whitelist"| LST
 
     subgraph PC["ПК"]
         CFG["updater.json · lists:<br/>url, public_keys, token"]
         UPD["DocScanUpdater<br/>раз на добу"]
-        LST["lists\whitelist.json · blacklist.json<br/>(попередні — .prev)"]
-        WAT["DocScanWatcher<br/>перечитує змінені списки"]
+        LST["lists\whitelist.json<br/>(попередній — .prev)"]
+        LOC["lists\whitelist.local.json<br/>веб: винятки цього ПК"]
+        WAT["DocScanWatcher<br/>перечитує змінені файли"]
         CFG --> UPD
         UPD -->|"підпис ключем організації ✓<br/>формат ✓ · serial новіший ✓"| LST
         LST --> WAT
+        LOC --> WAT
     end
     MIR --> UPD
     UPD -->|"success / error (component lists)"| WZ[("Wazuh")]
@@ -1098,12 +1115,14 @@ flowchart LR
 
 ### Що лишається на совісті організації
 
-- **Маска `path` без `lnk_target` / `sha256`** у білому списку пропускає будь-який файл з такою назвою в такій теці
-  без перевірки — для ярлика на свою шару краще `path` + `lnk_target` разом.
+- **Маска `path` без `lnk_target` / `sha256`** пропускає будь-який файл з такою назвою в такій теці без перевірки —
+  для ярлика на свою шару краще `path` + `lnk_target` разом, для програми — `path` + `sha256` (нова версія знову
+  перевірятиметься).
 - **Ціль ярлика** береться зі звіту модуля docscan: ярлик, у якого ціль записана лише в блоці змінних середовища
   (так їх пише WScript.Shell для недоступної шари), модуль поки не розбирає — ціль порожня, запис з `lnk_target` до
   нього не підходить, і ярлик перевіряється як звичайно.
 - **Секретний ключ організації** — у сейфі; на ПК лише публічна частина.
+- **Винятки не забороняють і не дозволяють запуск** — лише кажуть DocScan не перевіряти файл.
 
 ---
 
@@ -1115,7 +1134,7 @@ flowchart LR
 
 - **програму** — новий реліз DocScan: watcher, yara64, веб, сам updater;
 - **правила** — новий реліз yara-docscan-rules;
-- **списки організації** — білий і чорний.
+- **винятки організації** — `whitelist.json`.
 
 На старішу версію updater не міняє ніколи. Якщо нова версія не стартувала, він відкочується.
 
@@ -1176,13 +1195,14 @@ docscan-updater.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program File
 3. **Зупинити DocScanWatcher**, `rules\` → `rules.prev\`, нові правила на місце, запустити watcher і чекати рядка
    `start: watching` у `watcher.log` (до 3 хв). Не дочекався — повернути `rules.prev` і запустити знову (відкат).
 
-#### Оновлення списків організації
-1. Раз на `lists.check_every_hours` (24 год): `whitelist.json` і `blacklist.json` з `lists.url` разом з `.sig`.
+#### Оновлення винятків організації
+1. Раз на `lists.check_every_hours` (24 год): `whitelist.json` з `lists.url` разом з `.sig`. Старі файли чорного
+   списку (`blacklist*.json`) з теки `lists\` видаляються.
 2. Ставиться лише список, що:
    - підписаний ключем організації (`lists.public_keys`, окремий від ключа релізів);
    - проходить ту саму перевірку формату, що у watcher;
    - має `serial` більший за поточний, тож старий підписаний список повторно не підсунути;
-   - не більший за 64 МБ (≈ 450 000 записів хеш-фідів по ~140 байт); більший — помилка, лишається поточний.
+   - не більший за 64 МБ; більший — помилка, лишається поточний.
 3. Попередній зберігається як `<файл>.prev`. Watcher підхоплює новий сам за 30 с, без перезапуску.
 
 ---
@@ -1210,7 +1230,7 @@ docscan-updater.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program File
 | `update\state.json` | пише і читає | — | оновлення програми, що триває (переживає перезапуск самого updater) |
 | `update\install-result.json` | читає | пише `install.ps1 -ResultFile` | чим закінчилось встановлення нового пакета |
 | `update\packages\<версія>\` | **пише** | — | розпакований пакет: поточний і попередній, для відкату |
-| `lists\whitelist.json`, `blacklist.json` (+`.prev`) | **пише** | читає watcher, показує веб | списки організації з її дзеркала |
+| `lists\whitelist.json` (+`.prev`) | **пише** | читає watcher, показує веб | винятки організації з її дзеркала |
 | `install.json` | читає (через `install.ps1 -Reuse`) | пише `install.ps1` | параметри цього ПК |
 | `results\watcher.log` | **читає** | пише watcher | чекає рядок `start: watching` після нових правил |
 | `results\docscan-updates.json` | **пише** (дописує рядки) | читає агент Wazuh, показує веб | запис на кожну подію оновлення: `event: "Update"`, компонент, `success` / `rollback` / `error` |
@@ -1230,7 +1250,7 @@ docscan-updater.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program File
 ### Що updater не чіпає
 
 - Файли користувачів, карантин, макроси, черга E5Search.
-- `settings.json` (режим, пауза — це веб і watcher) і локальні виключення `lists\*.local.json`.
+- `settings.json` (режим — це веб і watcher) і винятки цього ПК `lists\whitelist.local.json`.
 - Веб і його паролі: їх оновлює лише `install.ps1` разом з усією програмою.
 
 ### Рішення і відкриті питання
@@ -1300,12 +1320,12 @@ docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\Do
 | Сторінка | Читає | Пише / робить |
 |---|---|---|
 | **Стан** `/` | версії (`VERSION.txt`, `rules\VERSION.txt`), стан служб (диспетчер служб Windows), режим, останні записи й оновлення | — |
-| **Виявлення** `/detections`, `/record` | `results\docscan-results.json` і ротовані копії `.1`…`.5` | — (з запису: «додати у виключення і повернути файл») |
+| **Виявлення** `/detections`, `/record` | `results\docscan-results.json` і ротовані копії `.1`…`.5` | — (з запису: «додати у винятки і повернути файл») |
 | **Журнали** `/logs` | хвости `watcher.log`, `updater.log`, `web.log` | — |
-| **Режим** `/mode`, `/pause` | `settings.json`, `install.json` | `settings.json`: режим (+ синхронізує `install.json`) і пауза блокування (`blacklist_paused_until`); теки й кількість сканувань у вебі не змінюються (інсталятор: `-WatchPath`, `-Workers`) |
+| **Режим** `/mode` | `settings.json`, `install.json` | `settings.json`: режим (+ синхронізує `install.json`); теки й кількість сканувань у вебі не змінюються (інсталятор: `-WatchPath`, `-Workers`) |
 | **Оновлення** `/updates` | `update\updater.json`, `results\docscan-updates.json` | `updater.json` (спершу перевіряє `docscan-updater -CheckConfig`; попередній → `updater.json.bak`); «Перевірити зараз» → файл `update\check-now` |
-| **Дозволені й заблоковані** `/exceptions` | `lists\*.json`, `settings.json` (показ паузи) | розділи «Дозволені» (білий список) і «Заблоковані» (чорний): записи ПК → `lists\whitelist.local.json`, `blacklist.local.json`; записи організації — лише перегляд. Записи стрічок відомого шкідливого ПЗ (Anthophila_Hive: `by` = malwarebazaar / threatfox / urlhaus / clamav, лише sha256 — `orglists.IsFeed`) таблицею не показуються: підсумок по джерелах (скільки, найновіший, найстаріший) і пошук за sha256 або родиною / типом, по 100 на сторінку (`fq`, `fsrc`, `fpage`); розібраний список з дзеркала кешується за часом зміни й розміром файлу — 200 000 хешів відкриваються менш ніж за секунду |
-| **Карантин** `/quarantine` | `quarantine\*.docscan-bak`, записи | повернути файл на місце (з виключенням `whitelist.local.json`) або видалити назавжди |
+| **Винятки** `/exceptions` | `lists\whitelist.json`, `whitelist.local.json` | винятки цього ПК → `lists\whitelist.local.json` (перевірка тим самим кодом, що у watcher); винятки організації — лише перегляд |
+| **Карантин** `/quarantine` | `quarantine\*.docscan-bak`, записи | повернути файл на місце (з винятком у `whitelist.local.json`) або видалити назавжди |
 | **Об'єкти** `/objects`, `/object` | `macros\` (код VBA і звіти про об'єкти) | — |
 | **Сканування** `/scan`, `/scan/browse` | `scan\status.json`, `history.json`, диски, імена файлів у провіднику «теки →» (вміст не відкриває; нічого не позначено — уся відкрита тека; ручного вводу шляху немає) | `scan\request-<id>.json`, `cancel-<id>`, `settings.json` (режим флешок) |
 | **Пароль**, вхід, вихід | `web\auth.json` | `web\auth.json`; видаляє `initial-password.txt` після першої зміни пароля |
@@ -1327,7 +1347,7 @@ docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\Do
 | `records.go` | записи `docscan-results.json`: читання з кінця, фільтр, запис за посиланням |
 | `status.go`, `detections.go`, `document.go` | «Стан»; «Виявлення», «Запис», «Журнали»; що знайдено в документі, «Об'єкти» |
 | `scan.go`, `browse.go` | «Сканування»; провідник «теки →» |
-| `mode.go`, `lists.go`, `quarantine.go`, `updates.go` | «Режим» і пауза; «Дозволені й заблоковані»; «Карантин»; «Оновлення» |
+| `mode.go`, `lists.go`, `quarantine.go`, `updates.go` | «Режим»; «Винятки»; «Карантин»; «Оновлення» |
 | `cert.go`, `svc_*.go`, `winuser_*.go` | сертифікат HTTPS; стан служб; хто з користувачів Windows відкрив веб |
 | `templates/*.html`, `static/style.css` | сторінки (по файлу на сторінку) і стиль; вшиті в exe, без JavaScript |
 
@@ -1348,10 +1368,10 @@ docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\Do
 | `web\auth.json` | пише і читає | — | хеш пароля admin (PBKDF2-SHA256), строк тимчасового пароля |
 | `web\initial-password.txt` | пише (`-InitAuth`), **видаляє** після першого входу або через 24 год | читає адмін | тимчасовий пароль |
 | `web\cert.pem`, `key.pem`, `cert.cer` | пише (`-InitTLS`), читає | `install.ps1` додає `cert.cer` у довірені | HTTPS |
-| `settings.json` (+`.websha`) | **пише**, читає | читає watcher, пише `install.ps1` | режим, пауза чорного списку, режим флешок (теки й кількість сканувань пише лише `install.ps1`) |
+| `settings.json` (+`.websha`) | **пише**, читає | читає watcher, пише `install.ps1` | режим, режим флешок (теки й кількість сканувань пише лише `install.ps1`) |
 | `install.json` | читає, оновлює параметри режиму | пише `install.ps1`, читає updater | параметри ПК для наступних оновлень |
-| `lists\whitelist.local.json`, `blacklist.local.json` (+`.websha`) | **пише** | читає watcher | локальні виключення ПК |
-| `lists\whitelist.json`, `blacklist.json` | читає | пише updater | списки організації (лише показ) |
+| `lists\whitelist.local.json` (+`.websha`) | **пише** | читає watcher | винятки цього ПК |
+| `lists\whitelist.json` | читає | пише updater | винятки організації (лише показ) |
 | `update\updater.json` (+`.bak`, `.websha`) | **пише** | читає updater | налаштування оновлень |
 | `update\check-now` | **пише** | читає і видаляє updater | «перевірити зараз» |
 | `scan\request-*.json`, `cancel-*` | **пише**, прибирає свої з черги | читає і видаляє watcher | запити на скан |
@@ -1365,7 +1385,7 @@ docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\Do
 
 #### Служби Windows
 - Читає стан **DocScanWatcher**, **DocScanUpdater**, **DocScanWeb** і **WazuhSvc**.
-- **DocScanWatcher не перезапускає** (режим і пауза діють без перезапуску; теки й кількість сканувань — лише інсталятор).
+- **DocScanWatcher не перезапускає** (режим діє без перезапуску; теки й кількість сканувань — лише інсталятор).
 
 ---
 
@@ -1416,19 +1436,16 @@ docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\Do
 - **`updater.json`** — веб пише файл, перевіряє його новою командою `docscan-updater -CheckConfig <файл>` (той самий
   код, що читає служба), лише тоді замінює і перезапускає DocScanUpdater.
 - **Режим watcher** — `C:\ProgramData\DocScan\settings.json` (новий): watcher читає його поверх параметрів служби.
-  Режим і пауза чорного списку діють одразу (перечитування, як у списків); теки / кількість сканувань —
+  Режим діє одразу (перечитування, як у винятків); теки / кількість сканувань —
   перезапуском служби. `install.json` оновлюється теж, щоб переустановлення не повернуло старе.
-- **Пауза чорного списку** — `settings.json` → `blacklist_paused_until` (час або `manual`). Під час паузи збіг з
-  чорним списком дає HIGH з `disarm: paused` (повідомлення є, карантину немає). Після паузи — прохід по наявних
-  файлах (sweep.go). Пауза й кінець паузи — записи у Wazuh.
-- **Локальні списки** — `lists\whitelist.local.json` / `blacklist.local.json`: watcher застосовує їх **разом** зі
-  списками з дзеркала (у записі для Wazuh — `list.source: local | mirror`); дзеркало їх не перезаписує.
+- **Винятки цього ПК** — `lists\whitelist.local.json`: watcher застосовує їх **разом** з
+  винятками з дзеркала (у записі для Wazuh — `list.source: local | mirror`); дзеркало їх не перезаписує.
 - **Політика** — у вебі її немає: `docscan-policy.yar` створюється централізовано і приходить з пакетом правил через
   дзеркало організації. Стара локальна політика ПК (`policy\docscan-policy.yar`, до 2026-11-25) більше ніде не
   застосовується: з наступним оновленням правил діє політика з пакета.
 - **Карантин** — біля кожного файлу `*.docscan-bak` watcher пише `*.docscan-bak.json`: звідки, sha256, час, причина
-  (правило / запис списку), вид (`quarantined` — файл прибрано; `backup` — оригінал до знешкодження документа).
-  **Відновити** — файл повертається на місце, а в локальний білий список додається запис `path` + `sha256` (інакше
+  (правило), вид (`quarantined` — файл прибрано; `backup` — оригінал до знешкодження документа).
+  **Відновити** — файл повертається на місце, а у винятки цього ПК додається запис `path` + `sha256` (інакше
   watcher одразу забрав би його знову). **Видалити** — файл і опис зникають. Обидві дії — у Wazuh.
 - **Аудит** — кожна дія у веб — запис `event: "Admin"` у `docscan-results.json` (Wazuh-агент уже читає цей файл):
   хто, що, було → стало. Правило на менеджері Wazuh — окремо (з погодженням).
@@ -1554,7 +1571,7 @@ watcher → C:\ProgramData\DocScan\results\docscan-results.json (JSON Lines)
 Один файл на вміст документа. Зберігання: `-MacroKeepDays` 90 / `-MacroMaxMB` 500 (найстаріші видаляються першими),
 перевірка раз на годину. `-MacroUpload <url>` — копія POST-ом на сервер-колектор (`install.ps1` / `DocScan-Install.ps1
 -MacroUpload <url>`; без нього код лишається лише на ПК); надіслані файли записуються в `macros\sent.txt` (sha256 по рядку), невдале
-надсилання повторюється щогодини. Тека входить у винятки Defender (інакше він видаляв би тексти шкідливих макросів).
+надсилання повторюється щогодини. Файли теки зберігаються зашифрованими ([Зашифроване сховище](#dsenc)) — антивірус їх не чіпає.
 Поруч watcher кладе **звіт про об'єкти** `<sha256 документа>.objects.txt` (yara64 `--docscan-objects`; лише коли в документі
 щось є): рядки заголовка `# ...` (ПК, шлях, sha256, знахідки, час), далі розділи `### <вид>: <назва>` і вміст — `pdf-js`
 (розкодований JavaScript), `pdf-launch` (програма й параметри), `pdf-uri` (посилання `/URI`, лише показ), `pdf-embedded` (ім'я, розмір, чи це програма MZ), `lnk`
@@ -1590,6 +1607,52 @@ yara_descriptions[{rule, description}], details[]}`. В індексі все ц
 `ossec.log` агента (`localfile` не підхопився).
 
 ---
+
+<a id="portable"></a>
+
+## Портативний DocScan (флешка)
+
+Два способи користуватися DocScan:
+
+| | Встановлений | Портативний |
+|---|---|---|
+| що на ПК | служби DocScanWatcher / Web / Updater | нічого: тека `DocScan\` на флешці |
+| що перевіряє | нові й змінені файли постійно + скани на вимогу | один скан на команду: документи дисків або заданий шлях |
+| команди з PowerShell | `docscan-watcher -ScanDocs [-ScanDetect] -Wait` (сканує служба) | `E:\DocScan\docscan.exe -ScanDocs -Detect \| -Disarm` |
+| результати | Wazuh, веб-інтерфейс, `C:\ProgramData\DocScan` | `E:\DocScan\results\<ПК>_<дата-час>\` на флешці |
+
+**Як зробити флешку.** З розпакованого пакета DocScan:
+`.\make-portable.ps1 -Target E:\DocScan -Rules <DocScan-rules-bundle.zip: шлях або URL>`. Скрипт перевіряє
+контрольні суми пакета, кладе `docscan.exe` (це `watcher\docscan-watcher.exe`: за іменем `docscan` він стартує в
+портативному режимі; або явно `-Portable`), `bin\` (yara64, yarac64, рантайм VC++), ставить підписаний пакет
+правил через `docscan-updater -InstallRules` (зашифровані — [Зашифроване сховище](#dsenc)), перевіряє, що yara64 їх
+читає, і пише `README.txt` з командами. Повторний запуск оновлює програму й правила, `results\` лишається.
+
+**Команди** (PowerShell; для знешкодження в профілях інших користувачів — від імені адміністратора):
+
+```powershell
+E:\DocScan\docscan.exe -ScanDocs -Detect          # документи на всіх локальних дисках, лише виявлення
+E:\DocScan\docscan.exe -ScanDocs -Disarm          # виявлення + знешкодження, оригінали - у quarantine\ на флешці
+E:\DocScan\docscan.exe -ScanPath C:\Users\x\Downloads,D:\ -Detect
+E:\DocScan\docscan.exe -Decrypt <файл з quarantine\ або macros\> -Out <куди>   # розшифрувати збережене
+```
+
+Без `-Detect` / `-Disarm` — лише виявлення. `-Workers N`, `-MaxSizeMB N` — як у служби. Ctrl+C зупиняє скан (звіт
+про перевірене буде), вдруге — вихід одразу. Код виходу: 0 — загроз немає, 3 — знайдено загрози, 4 — зупинено,
+1 — помилка, 2 — неправильні параметри (зручно для скриптів).
+
+**Що лишається на флешці** (`results\<ПК>_<дата-час>\`): `report.txt` (українською: що перевірено, підсумок, кожна
+загроза — шлях, sha256, що знайдено, що зроблено, де код макросу), `report.json` (підсумок + записи HIGH / MEDIUM у
+форматі `docscan-results.json`), `scan.log`, `quarantine\` (оригінали знешкоджених документів), `macros\` (код
+макросів, звіти про об'єкти) — зашифровані. `results\scan\cache.json` — sha256 файлів, що вже вийшли чистими з цими
+правилами: наступний скан (і на іншому ПК) їх не перевіряє вдруге.
+
+**Як влаштовано** (`services/cmd/watcher/portable.go`): той самий код, що й скан на вимогу служби
+([Ядро](#watcher), `scanjob.go`) — обхід лише документів, системні й програмні теки (`drives.Protected`) та носії
+лише для читання — тільки повідомлення, кеш чистих файлів. Відмінності: один скан і вихід; у Wazuh нічого не йде;
+встановлену службу DocScan не чіпає і з нею не конфліктує; вставлені під час скану носії самі не скануються; тека
+`DocScan\` на флешці не сканується; третього проходу (E5Search) немає. Правила компілюються в `rules.yarc` у теці
+скану на час скану (зашифровано) і потім видаляються.
 
 <a id="deploy"></a>
 
@@ -1719,12 +1782,12 @@ docscan-project/
   (DocScan-rules.zip) critical/ правила третього проходу (critical/*.yar; на ПК <InstallDir>\rules\critical)
   services/                ТРИ СЛУЖБИ (Go, один модуль docscan/services, go.mod тут):
     cmd/watcher/             DocScanWatcher (docscan-watcher.exe): main.go, config.go, scan.go, store.go, pool.go,
-                             sched.go, lists.go, sweep.go, settings.go, scanjob.go, scancli.go, audit.go, logx.go,
+                             sched.go, lists.go, settings.go, scanjob.go, scancli.go, portable.go, audit.go, logx.go,
                              fs_windows.go / fs_other.go
     cmd/updater/             DocScanUpdater (docscan-updater.exe)
     cmd/web/                 DocScanWeb (docscan-web.exe), templates/, static/
-    pkg/                     спільне для служб (і для cirun): drives/ (диски, USB, захищені теки), orglists/ (білий /
-                             чорний списки), manifest/ (підписаний маніфест), winsvc/ (служба Windows)
+    pkg/                     спільне для служб (і для cirun): drives/ (диски, USB, захищені теки), orglists/
+                             (винятки), manifest/ (підписаний маніфест), winsvc/ (служба Windows)
   watcher/docscan-watcher.ps1   запасний вотчер (PowerShell 5.1, install.ps1 -WatcherEngine ps)
   deploy/                    install.ps1, uninstall.ps1, build_package.ps1, DocScan-Install.ps1, manager/ (Wazuh)
   test-range/                генератори тестових зразків, run_tests.ps1
@@ -2649,8 +2712,8 @@ DocScan планувалося поставити на термінальний 
   на користувача, Defender — 4 спрацювання: це різні шари (див. [Огляд](#overview), «DocScan і антивірус»).
 - **Що зроблено.** На тестовому сервері Defender вимикається скриптом `rds_defender.ps1 -Off` (політикою —
   переживає перезавантаження й оновлення сигнатур; тека тестового набору у винятках), `rds_reset.ps1
-  -DefenderOff` перевіряє це перед кожним прогоном. На робочих машинах антивірус лишається, з винятками для
-  тек DocScan.
+  -DefenderOff` перевіряє це перед кожним прогоном. На робочих машинах антивірус лишається; винятків для
+  тек DocScan не потрібно — їхній вміст зашифрований ([Зашифроване сховище](#dsenc)).
 - **Скільки він забирав.** Коли Defender вимкнули посеред четвертого прогону, швидкість на 16 воркерах
   зросла лише з ~1 200 до ~1 270 файлів / хв (~6 %): головна ціна скану — запуск двох процесів і
   завантаження правил на кожен файл, а не антивірус.

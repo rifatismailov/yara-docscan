@@ -32,7 +32,6 @@ type statusData struct {
 	DetectOnly     bool
 	ModeSource     string
 	WatchPath      []string
-	Pause          pauseState
 	SettingsErr    string
 	Services       []svcState
 	Lists          []listState
@@ -74,18 +73,17 @@ func (s *server) status(q *req) {
 		d.SettingsErr = err.Error()
 	}
 	d.DetectOnly, d.ModeSource = s.effectiveDetectOnly(set)
-	d.Pause = pauseOf(set, time.Now())
 	d.WatchPath = set.WatchPath
 	if ip := install(s.p); ip != nil && len(d.WatchPath) == 0 {
 		d.WatchPath = ip.Params.WatchPath
 	}
 
-	for _, kind := range []string{"white", "black"} {
-		f := s.p.listFile(kind, false)
-		ls := listState{Kind: kind, File: f, Prev: fileExists(f + ".prev")}
+	{
+		f := s.p.listFile(false)
+		ls := listState{Kind: "white", File: f, Prev: fileExists(f + ".prev")}
 		if b, err := os.ReadFile(f); err == nil {
 			ls.Present = true
-			if l, err := orglists.Parse(b, kind); err == nil {
+			if l, err := orglists.Parse(b); err == nil {
 				ls.Serial, ls.Entries = l.Serial, len(l.Entries)
 			} else {
 				ls.Error = err.Error()

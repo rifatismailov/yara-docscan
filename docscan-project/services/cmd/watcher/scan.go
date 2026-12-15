@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"docscan/services/pkg/dsenc"
 )
 
 // ---- the record written to docscan-results.json (one JSON per line, read by the Wazuh agent) ----
@@ -58,7 +60,7 @@ type Record struct {
 	Disarm          string          `json:"disarm,omitempty"`
 	Macro           *MacroInfo      `json:"macro,omitempty"`
 	Critical        *CritInfo       `json:"critical,omitempty"`
-	List            *ListHit        `json:"list,omitempty"` // decided by the white / black list (lists.go)
+	List            *ListHit        `json:"list,omitempty"` // file under an exception: not scanned (lists.go)
 	Scan            string          `json:"scan,omitempty"` // id of the on-demand / USB scan (scanjob.go)
 	Summary         string          `json:"summary"`        // for the Wazuh alert description
 	Errors          []string        `json:"errors"`
@@ -170,7 +172,9 @@ type scanOut struct {
 // the caller (several yara64 appending to one file at once could interleave their lines).
 func (w *Watcher) invokeScan(path string, cure, extract, critical bool, wk *worker) scanOut {
 	macroTmp, critTmp := wk.macroTmp, wk.critTmp
-	args := []string{"-w", "--docscan-json"}
+	// --docscan-encrypt-store: backups / quarantine, the macro code and the objects report are written encrypted
+	// (pkg/dsenc) - nothing malicious in clear in DocScan's folders, an antivirus does not flag them
+	args := []string{"-w", "--docscan-json", "--docscan-encrypt-store"}
 	if cure {
 		args = append(args, "--docscan-disarm", "--docscan-backup-dir="+w.c.BackupDir)
 	}
@@ -302,7 +306,7 @@ func (w *Watcher) summary(r *Record) string {
 		p = append(p, t)
 	}
 	if lh := r.List; lh != nil {
-		t := map[string]string{"white": "Дозволено білим списком організації", "black": "Файл у чорному списку організації"}[lh.List]
+		t := map[string]string{"mirror": "Виняток організації", "local": "Виняток цього ПК"}[lh.Source]
 		t += fmt.Sprintf(" (запис %d: %s", lh.Entry+1, lh.By)
 		if lh.Comment != "" {
 			t += ", " + lh.Comment
@@ -360,8 +364,8 @@ func (w *Watcher) scanFile(path, evt string, wk *worker, o scanOpts) *Record {
 		size := st.Size()
 		r.DocFile.Size = &size
 		if size > int64(w.c.MaxSizeMB)*1024*1024 {
-			// too big to scan, but the lists by path / shortcut target still apply (a banned installer of 200 MB
-			// must not slip through); sha256 entries need the hash - not computed for such files
+			// too big to scan; exceptions by path / shortcut target still apply (INFO instead of SKIPPED); sha256
+			// entries need the hash - not computed for such files
 			if w.applyLists(r, path, "", wk) {
 				return
 			}
@@ -375,7 +379,7 @@ func (w *Watcher) scanFile(path, evt string, wk *worker, o scanOpts) *Record {
 			return
 		}
 		r.DocFile.Sha256 = sha
-		// white / black lists of the organisation decide BEFORE the scan (lists.go)
+		// exceptions decide BEFORE the scan (lists.go)
 		if w.applyLists(r, path, sha, wk) {
 			return
 		}
@@ -480,17 +484,15 @@ func quarantine(path, dir string) error {
 			break
 		}
 	}
-	in, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		in.Close()
 		return err
 	}
-	_, err = io.Copy(out, in)
-	in.Close()
+	_, err = out.Write(dsenc.Seal(data)) // stored encrypted (pkg/dsenc), like the backups yara64 writes
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}

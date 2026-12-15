@@ -27,9 +27,9 @@ func TestSignList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bl := filepath.Join(dir, "blacklist.json")
-	os.WriteFile(bl, []byte(`{"schema": 1, "entries": [{"path": "C:\\Users\\*\\Downloads\\*.exe"}, {"lnk_target": "\\\\evil-srv\\"}]}`), 0o644)
-	if signListCmd([]string{"-SignList", bl, "-Kind", "black", "-Key", key}) != 0 {
+	bl := filepath.Join(dir, "whitelist.json")
+	os.WriteFile(bl, []byte(`{"schema": 1, "entries": [{"path": "C:\\Program Files\\Accounting\\acc.exe"}, {"lnk_target": "\\\\srv\\BIN\\"}]}`), 0o644)
+	if signListCmd([]string{"-SignList", bl, "-Key", key}) != 0 {
 		t.Fatal("SignList failed")
 	}
 	verify := func() *orglists.List {
@@ -39,7 +39,7 @@ func TestSignList(t *testing.T) {
 		if _, err := manifest.VerifySig(data, string(sig), []string{pub}); err != nil {
 			t.Fatalf("signature does not verify: %v", err)
 		}
-		l, err := orglists.Parse(data, "black")
+		l, err := orglists.Parse(data)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,22 +50,27 @@ func TestSignList(t *testing.T) {
 		t.Fatalf("serial / content: %+v", l1)
 	}
 	// re-sign: serial grows even within the same second
-	if signListCmd([]string{"-SignList", bl, "-Kind", "black", "-Key", key}) != 0 {
-		t.Fatal("second SignList failed")
+	if signListCmd([]string{"-SignList", bl, "-Kind", "white", "-Key", key}) != 0 {
+		t.Fatal("second SignList (old -Kind white) failed")
 	}
 	if l2 := verify(); l2.Serial <= l1.Serial {
 		t.Fatalf("serial did not grow: %d -> %d", l1.Serial, l2.Serial)
 	}
-	// wrong kind / broken list / no key: refused, nothing signed
-	if signListCmd([]string{"-SignList", bl, "-Kind", "white", "-Key", key}) == 0 {
-		t.Error("a whole server (black-list only) signed as a white list")
+	// the removed black list / an invalid exception / no key: refused, nothing signed
+	if signListCmd([]string{"-SignList", bl, "-Kind", "black", "-Key", key}) == 0 {
+		t.Error("-Kind black accepted")
+	}
+	bad := filepath.Join(dir, "bad.json")
+	os.WriteFile(bad, []byte(`{"schema": 1, "entries": [{"lnk_target": "\\\\evil-srv\\"}]}`), 0o644)
+	if signListCmd([]string{"-SignList", bad, "-Key", key}) == 0 {
+		t.Error("an exception for a whole server signed")
 	}
 	t.Setenv("DOCSCAN_LISTS_KEY", "")
-	if signListCmd([]string{"-SignList", bl, "-Kind", "black"}) == 0 {
+	if signListCmd([]string{"-SignList", bl}) == 0 {
 		t.Error("signed without a key")
 	}
 	t.Setenv("DOCSCAN_LISTS_KEY", strings.TrimSpace(string(seedB)))
-	if signListCmd([]string{"-SignList", bl, "-Kind", "black"}) != 0 {
+	if signListCmd([]string{"-SignList", bl}) != 0 {
 		t.Error("key from DOCSCAN_LISTS_KEY not used")
 	}
 	verify()

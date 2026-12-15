@@ -15,6 +15,9 @@ const (
 	createBreakawayFromJob = 0x01000000
 )
 
+// programUpdates — оновлення самої програми (пакет релізу з install.ps1) — є лише на Windows.
+const programUpdates = true
+
 // launchInstaller — powershell install.ps1 -Reuse -ResultFile з теки пакета, від'єднано від служби: інсталятор
 // зупиняє DocScanUpdater (цей процес), замінює файли і запускає службу знову — сам він має жити далі.
 func launchInstaller(pkgDir, resultFile, logFile string, extra ...string) error {

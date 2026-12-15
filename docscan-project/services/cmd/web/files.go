@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"docscan/services/pkg/dsenc"
 )
 
 func fileExists(p string) bool {
@@ -100,23 +102,33 @@ func appendLine(file string, b []byte) error {
 	return err
 }
 
-// copyFile — копія без перезапису (dst не повинно існувати).
+// copyFile — копія без перезапису (dst не повинно існувати). Копія з карантину зашифрована (pkg/dsenc) —
+// на місце лягає розшифрований вміст; файл старої версії (відкритий) копіюється як є.
 func copyFile(src, dst string) error {
-	in, err := os.Open(src)
+	b, err := dsenc.ReadFile(src)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	if _, err := out.Write(b); err != nil {
 		out.Close()
 		os.Remove(dst)
 		return err
 	}
 	return out.Close()
+}
+
+// bakSHA — sha256 вмісту копії з карантину (зашифрованої — після розшифрування): той, що в записі виявлення.
+func bakSHA(p string) (string, error) {
+	b, err := dsenc.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:]), nil
 }
 
 func fileSHA(p string) (string, error) {

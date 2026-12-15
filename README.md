@@ -110,7 +110,7 @@ $r = "$env:TEMP\DocScan-rules-bundle.zip"
 irm https://github.com/rifatismailov/yara-docscan-rules/releases/latest/download/DocScan-rules-bundle.zip -OutFile $r
 powershell -ExecutionPolicy Bypass -File $f -Rules $r                       # normal PC
 powershell -ExecutionPolicy Bypass -File $f -Rules $r -DetectOnly           # pilot: detection and alerts only
-powershell -ExecutionPolicy Bypass -File $f -Rules $r -Whitelist <file> -Blacklist <file>   # + the organisation's lists
+powershell -ExecutionPolicy Bypass -File $f -Rules $r -Whitelist <file>   # + the organisation's exceptions
 ```
 
 Critical-information rules (pass 3) are written by each organisation for itself: how to decide what is critical and
@@ -119,19 +119,20 @@ package as the detection rules: `critical/*.yar` of `DocScan-rules.zip` (any num
 tool - `cirun rules-release --dir <rules> --critical <critical rules repository>` - and installed on every PC by
 DocScanUpdater (`-NoCritical` turns pass 3 off on a PC).
 
-The installer verifies the package and the signed rules, adds Defender exclusions, configures the Wazuh agent and
+The installer verifies the package and the signed rules (stored encrypted, so no antivirus exclusions are needed), configures the Wazuh agent and
 registers the Windows services "DocScan Watcher" (`DocScanWatcher`: watches files, runs yara64) and `DocScanUpdater`
-(program, rules and lists updates; mode `github` | `mirror` | `marker` | `off`, set with `-UpdateMode`, or the
+(program, rules and exceptions updates; mode `github` | `mirror` | `marker` | `off`, set with `-UpdateMode`, or the
 organisation's whole `updater.json` at once with `-UpdateConfig <file | URL>`; design: [DOCSCAN.md, updater](docscan-project/DOCSCAN.md#updater), Ukrainian).
 
-The organisation's **white list** (`whitelist.json`: files not scanned) and **black list** (`blacklist.json`: HIGH and
-quarantine before any scan) name files by path mask, by the network folder a shortcut points to, or by sha256; the
-organisation keeps them itself, by hand or on its own mirror (signed with its key, checked daily by DocScanUpdater).
+The organisation's **exceptions** (`whitelist.json`: files DocScan does not scan; everything else goes to the YARA
+rules) name files by path mask, by the network folder a shortcut points to, or by sha256; the organisation keeps them
+itself, by hand or on its own mirror (signed with its key, checked daily by DocScanUpdater). There is no black list
+since v1.0.11: blocking programs and known malware is left to Windows (AppLocker / WDAC) and the antivirus.
 Format and diagrams: `docscan-project/deploy/README.txt`, [DOCSCAN.md, lists](docscan-project/DOCSCAN.md#lists). Wazuh manager rules: `docscan-project/deploy/manager/local_rules.docscan.xml`.
 
 A **local web interface** for the PC's administrator - `docscan-web.exe`, the service `DocScanWeb`, only on
 `https://127.0.0.1:8741/` (HTTPS with a certificate made at install, login `admin`, every action audited to Wazuh) - shows
-the state and detections and sets the mode, the black-list pause, updates, local exceptions, the quarantine, the local
+the state and detections and sets the mode, updates, local exceptions, the quarantine, the local
 policy and the stored macros ([DOCSCAN.md, web](docscan-project/DOCSCAN.md#web), Ukrainian). Its page **Сканування** checks
 files already on the disk (the watcher only sees new and changed ones):
 

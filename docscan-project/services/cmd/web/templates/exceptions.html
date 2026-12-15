@@ -1,17 +1,14 @@
 {{define "exceptions"}}{{template "head" .}}
 {{$p := .}}{{with .Data}}
-<h1>Дозволені й заблоковані</h1>
-<p class="hint"><b>Дозволені</b> (білий список) DocScan пропускає: не перевіряє і не забирає. <b>Заблоковані</b> (чорний список) забирає
-в карантин, навіть якщо правила нічого не знайшли. У кожному — записи організації з дзеркала (лише перегляд) і записи цього ПК.
-Порядок: відомий шкідливий файл (заблокований за sha256) не пропускає ніщо, далі дозволені, далі заблоковані за шляхом.</p>
-<p class="crumbs"><a href="#add">Додати запис</a> · <a href="#allowed">Дозволені</a> · <a href="#blocked">Заблоковані</a></p>
+<h1>Винятки</h1>
+<p class="hint">Файли, які DocScan <b>не перевіряє</b>: програма за шляхом, ярлик на мережеву теку, конкретний файл за sha256.
+Усе інше перевіряється правилами YARA. Записи організації приходять з дзеркала (лише перегляд), записи цього ПК додаються тут.
+Виняток не може охопити всі файли теки — лише конкретні програми чи маски імен.</p>
+<p class="crumbs"><a href="#add">Додати виняток</a> · <a href="#local">Цього ПК</a> · <a href="#mirror">Організації</a></p>
 
-<section class="card" id="add"><h2>Додати запис</h2>
+<section class="card" id="add"><h2>Додати виняток</h2>
 <form method="post" action="/exceptions/add" class="stack">{{template "csrf" $p}}
   <input type="hidden" name="f" value="{{.F}}"><input type="hidden" name="o" value="{{.O}}">
-  <label class="lbl">куди <select name="kind">
-    <option value="white" {{if ne .Kind "black"}}selected{{end}}>дозволені — пропускати</option>
-    <option value="black" {{if eq .Kind "black"}}selected{{end}}>заблоковані — забирати в карантин</option></select></label>
   <label class="lbl">шлях (маска: * — у межах теки, ** — будь-яка глибина) <input name="path" value="{{.Path}}" placeholder="C:\Users\*\Desktop\OurApp*.exe"></label>
   <label class="lbl">sha256 (вміст файлу; порожньо — за шляхом) <input name="sha" value="{{.SHA}}"></label>
   {{if .SHA}}<label><input type="radio" name="scope" value="exact" checked> лише цей файл (шлях + sha256): нова версія програми знову перевірятиметься</label>
@@ -23,56 +20,23 @@
 </form>
 </section>
 
-<section class="card" id="allowed"><h2>Дозволені <span class="hint">білий список</span></h2>
-{{template "listLocal" (pair $p .LocalWhite)}}
-{{template "listMirror" .MirrorWhite}}
-</section>
-
-<section class="card{{if .Pause.On}} alert{{end}}" id="blocked"><h2>Заблоковані <span class="hint">чорний список</span></h2>
-{{if .Pause.On}}<p class="warn">Блокування на паузі {{if .Pause.Manual}}до ручного ввімкнення{{else}}до {{ts .Pause.Until}}{{end}}: збіги лише
-повідомляються. <a href="/mode">Керування паузою →</a></p>
-{{else}}<p class="hint">Збіг — HIGH і карантин{{if .DetectOnly}} (зараз режим detect only — лише повідомлення){{end}}. Тимчасово вимкнути — сторінка «<a href="/mode">Режим</a>».</p>{{end}}
-{{template "listLocal" (pair $p .LocalBlack)}}
-{{template "listMirror" .MirrorBlack}}
-</section>
-{{end}}
-{{template "foot" .}}{{end}}
-
-{{define "listLocal"}}{{$p := index . 0}}{{with index . 1}}
-<h3>Цього ПК</h3>
+<section class="card" id="local"><h2>Цього ПК</h2>
+{{with .Local}}
 {{if .Error}}<p class="error">{{.File}}: {{.Error}}</p>{{end}}
 {{if .Entries}}<table><tr><th>шлях</th><th>sha256</th><th>ціль ярлика</th><th>коментар</th><th>додано</th><th></th></tr>
-{{$k := .Kind}}{{range $i, $e := .Entries}}<tr><td class="path">{{$e.Path}}</td><td><code>{{short $e.SHA256 16}}</code></td><td class="path">{{$e.LnkTarget}}</td><td>{{$e.Comment}}</td><td class="nowrap hint">{{$e.Added}} {{$e.By}}</td>
-<td class="act"><form method="post" action="/exceptions/remove">{{template "csrf" $p}}<input type="hidden" name="kind" value="{{$k}}"><input type="hidden" name="i" value="{{$i}}"><button class="small danger" title="Прибрати">✕</button></form></td></tr>{{end}}
+{{range $i, $e := .Entries}}<tr><td class="path">{{$e.Path}}</td><td><code>{{short $e.SHA256 16}}</code></td><td class="path">{{$e.LnkTarget}}</td><td>{{$e.Comment}}</td><td class="nowrap hint">{{$e.Added}} {{$e.By}}</td>
+<td class="act"><form method="post" action="/exceptions/remove">{{template "csrf" $p}}<input type="hidden" name="i" value="{{$i}}"><button class="small danger" title="Прибрати">✕</button></form></td></tr>{{end}}
 </table>{{else}}<p class="hint">Записів немає.</p>{{end}}
-{{end}}{{end}}
+{{end}}
+</section>
 
-{{define "listMirror"}}
-<h3>Організації <span class="hint">з дзеркала, лише перегляд{{if .Serial}} · версія {{.Serial}}{{end}}</span></h3>
+<section class="card" id="mirror"><h2>Організації <span class="hint">з дзеркала, лише перегляд{{if .Mirror.Serial}} · версія {{.Mirror.Serial}}{{end}}</span></h2>
+{{with .Mirror}}
 {{if .Error}}<p class="error">{{.File}}: {{.Error}}</p>{{end}}
 {{if .Entries}}<table><tr><th>шлях</th><th>sha256</th><th>ціль ярлика</th><th>коментар</th></tr>
 {{range .Entries}}<tr><td class="path">{{.Path}}</td><td><code>{{short .SHA256 16}}</code></td><td class="path">{{.LnkTarget}}</td><td class="hint">{{.Comment}}</td></tr>{{end}}
-</table>{{else if not .FeedTotal}}<p class="hint">Немає.</p>{{end}}
-{{if .FeedTotal}}{{template "listFeeds" .}}{{end}}
+</table>{{else}}<p class="hint">Немає.</p>{{end}}
 {{end}}
-
-{{define "listFeeds"}}
-<h3 id="feeds">Відоме шкідливе ПЗ <span class="hint">стрічки за sha256: {{.FeedTotal}} записів (у підсумку — повний перелік не показується)</span></h3>
-<table><tr><th>джерело</th><th>записів</th><th>найновіший</th><th>найстаріший</th></tr>
-{{range .Feeds}}<tr><td>{{.By}}</td><td>{{.Count}}</td><td class="nowrap">{{.Newest}}</td><td class="nowrap">{{.Oldest}}</td></tr>{{end}}
-</table>
-<form method="get" action="/exceptions#feeds" class="row">
-  <label class="lbl">sha256 (від 8 символів) або родина / тип <input name="fq" value="{{.Search.Q}}" placeholder="AgentTesla, exe, 3f2a91c0..."></label>
-  <label class="lbl">джерело <select name="fsrc"><option value="">усі</option>{{$src := .Search.Src}}{{range .Feeds}}<option {{if eq .By $src}}selected{{end}}>{{.By}}</option>{{end}}</select></label>
-  <div><button>Знайти</button></div>
-</form>
-{{with .Search}}{{if .Done}}
-{{if .Found}}<p class="hint">Знайдено {{.Total}}{{if gt .Pages 1}} · сторінка {{add .Page 1}} з {{.Pages}}{{end}}</p>
-<table><tr><th>sha256</th><th>коментар</th><th>додано</th><th>джерело</th></tr>
-{{range .Found}}<tr><td><code>{{.SHA256}}</code></td><td class="hint">{{.Comment}}</td><td class="nowrap">{{.Added}}</td><td>{{.By}}</td></tr>{{end}}
-</table>
-{{if gt .Pages 1}}<p class="row">{{if gt .Page 0}}<a href="/exceptions?fq={{q .Q}}&fsrc={{q .Src}}&fpage={{add .Page -1}}#feeds">‹ попередня</a>{{end}}
-{{if lt (add .Page 1) .Pages}}<a href="/exceptions?fq={{q .Q}}&fsrc={{q .Src}}&fpage={{add .Page 1}}#feeds">наступна ›</a>{{end}}</p>{{end}}
-{{else}}<p class="hint">Нічого не знайдено.</p>{{end}}
-{{end}}{{end}}
+</section>
 {{end}}
+{{template "foot" .}}{{end}}

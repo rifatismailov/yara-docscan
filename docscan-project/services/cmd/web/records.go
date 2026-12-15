@@ -66,7 +66,11 @@ func (x *rawRec) toRec(file int, off int64) rec {
 	r := rec{File: file, Off: off, Time: t, Event: x.Event, Verdict: x.Verdict, Path: x.DocFile.Path, Name: x.DocFile.Name,
 		SHA: x.DocFile.Sha256, Summary: x.Summary, Disarm: x.Disarm, ScanID: x.Scan}
 	if x.List != nil {
-		r.List, r.ListComment = x.List.List+" / "+x.List.By, x.List.Comment
+		name := map[string]string{"white": "виняток", "black": "чорний список (до v1.0.11)"}[x.List.List]
+		if name == "" {
+			name = x.List.List
+		}
+		r.List, r.ListComment = name+" / "+x.List.By, x.List.Comment
 		if x.List.Source != "" {
 			r.List += " (" + x.List.Source + ")"
 		}

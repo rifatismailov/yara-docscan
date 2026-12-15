@@ -4,7 +4,7 @@ package main
 //
 //	docscan-updater -NewListKey -Out org-lists.key              новий ключ: seed у файл (тримати в секреті, напр.
 //	                                                            KeePassXC), публічний ключ — у вивід (-> ПК: -ListsKey)
-//	docscan-updater -SignList blacklist.json -Kind black -Key org-lists.key
+//	docscan-updater -SignList whitelist.json -Key org-lists.key
 //
 // Підпис: <файл>.sig поруч ("ed25519 <key_id> <base64>", як у релізів). Перед підписом файлу ставиться новий
 // "serial" (UTC-час РРРРММДДггххсс, щонайменше старий + 1): DocScanUpdater ставить лише список з більшим serial —
@@ -53,17 +53,20 @@ func newListKeyCmd(args []string) int {
 
 func signListCmd(args []string) int {
 	fs := flag.NewFlagSet("SignList", flag.ContinueOnError)
-	file := fs.String("SignList", "", "whitelist.json / blacklist.json to sign")
-	kind := fs.String("Kind", "", "white | black")
+	file := fs.String("SignList", "", "whitelist.json to sign")
+	kind := fs.String("Kind", "white", "obsolete: white (the black list was removed)")
 	key := fs.String("Key", "", "secret key file (or DOCSCAN_LISTS_KEY)")
-	if err := fs.Parse(args); err != nil || *file == "" || (*kind != "white" && *kind != "black") {
-		fmt.Println("usage: docscan-updater -SignList <file> -Kind white|black -Key <org-lists.key>")
+	if err := fs.Parse(args); err != nil || *file == "" || *kind != "white" {
+		if *kind == "black" {
+			fmt.Println("ERROR: the black list was removed - only exceptions (whitelist.json)")
+		}
+		fmt.Println("usage: docscan-updater -SignList <whitelist.json> -Key <org-lists.key>")
 		return 2
 	}
 	b, err := os.ReadFile(*file)
 	if err == nil {
 		var l *orglists.List
-		if l, err = orglists.Parse(b, *kind); err == nil {
+		if l, err = orglists.Parse(b); err == nil {
 			var serial int64
 			if serial, err = signList(l, *file, *key); err == nil {
 				fmt.Printf("OK: %s serial %d, signature %s.sig\n", *file, serial, *file)

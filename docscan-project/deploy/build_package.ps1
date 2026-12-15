@@ -65,7 +65,7 @@ if (-not (Test-Path $webExe)) {
 New-Item -ItemType Directory -Force "$stage\web" | Out-Null
 Copy-Item $webExe "$stage\web\"
 Copy-Item "$Repo\docscan-project\watcher\docscan-watcher.ps1" "$stage\watcher\"
-foreach ($f in "install.ps1", "uninstall.ps1", "README.txt") { Copy-Item "$Repo\docscan-project\deploy\$f" $stage }
+foreach ($f in "install.ps1", "uninstall.ps1", "make-portable.ps1", "README.txt") { Copy-Item "$Repo\docscan-project\deploy\$f" $stage }
 # for the Wazuh administrator: manager cleanup script + rule block (not used on workstations)
 Copy-Item "$Repo\docscan-project\deploy\manager" "$stage\manager" -Recurse
 "DocScan $ver`r`nyara64 $(& $exe --version)`r`nbuilt $(Get-Date -Format s) on $env:COMPUTERNAME" | Set-Content "$stage\VERSION.txt"

@@ -58,6 +58,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <yara.h>
 #include <yara/docscan_critical.h>
 #include <yara/docscan_disarm.h>
+#include <yara/docscan_enc.h>
 
 #include "args.h"
 #include "common.h"
@@ -221,6 +222,9 @@ static bool docscan_confine_check = false;  // --docscan-confine-check (Windows 
 // in this process (only confined by the job object / removed privileges), for diagnostics.
 static char* docscan_worker_arg = NULL;
 static bool docscan_no_sandbox = false;
+// --docscan-encrypt-store (the watcher): backups / quarantine, the extracted macro code and the objects report
+// are written encrypted (yara/docscan_enc.h) - nothing malicious in clear in DocScan's own folders
+static bool docscan_encrypt_store = false;
 // --docscan-backup-dir. The arg parser hands string options over as ANSI on
 // Windows (lossy for Cyrillic), so there the UTF-8 value is taken from the
 // original wide argv in _tmain (docscan_backup_dir_utf8).
@@ -302,6 +306,12 @@ args_option_t options[] = {
         _T("docscan-confine-check"),
         &docscan_confine_check,
         _T("Windows: test the sandbox of a docscan run (worker: read/write/registry/cmd.exe must be blocked)")),
+
+    OPT_BOOLEAN(
+        0,
+        _T("docscan-encrypt-store"),
+        &docscan_encrypt_store,
+        _T("write backups / quarantine, --docscan-extract and --docscan-objects encrypted (DocScan store)")),
 
     OPT_BOOLEAN(
         0,
@@ -2385,6 +2395,17 @@ static char* critical_read(const char* path, size_t* total)
   }
   fclose(fh);
   src[n] = '\0';
+  if (docscan_enc_is(src, n))  // critical\*.yar of the rules package are stored encrypted
+  {
+    uint8_t* p;
+    size_t pl;
+    int rc = docscan_enc_open(src, n, &p, &pl);
+    free(src);
+    if (rc != 0)
+      return NULL;
+    src = (char*) p;
+    n = pl;
+  }
   *total += n;
   if (*total > CRITICAL_MAX_BYTES)
   {
@@ -3114,7 +3135,12 @@ static void docscan_objects_write(YR_OBJECT* m)
 #endif
       if (fh != NULL)
       {
-        fwrite(r.p, 1, r.n, fh);
+        const void* wb;
+        size_t wn;
+        void* tofree;
+        if (docscan_enc_store_buf(r.p, r.n, &wb, &wn, &tofree) == 0)
+          fwrite(wb, 1, wn, fh);
+        docscan_enc_free(tofree);
         fclose(fh);
       }
     }
@@ -3217,7 +3243,12 @@ static int callback(
 #endif
             if (fh != NULL)
             {
-              fwrite(vc->c_string, 1, (size_t) vc->length, fh);
+              const void* wb;
+              size_t wn;
+              void* tofree;
+              if (docscan_enc_store_buf(vc->c_string, (size_t) vc->length, &wb, &wn, &tofree) == 0)
+                fwrite(wb, 1, wn, fh);
+              docscan_enc_free(tofree);
               fclose(fh);
             }
           }
@@ -3469,6 +3500,25 @@ static void docscan_worker_warmup(void)
 }
 #endif
 
+// a YR_STREAM over a buffer in memory (decrypted compiled rules)
+typedef struct
+{
+  const uint8_t* p;
+  size_t n, off;
+} docscan_mem_stream;
+
+static size_t docscan_mem_read(void* ptr, size_t size, size_t count, void* user_data)
+{
+  docscan_mem_stream* m = (docscan_mem_stream*) user_data;
+  if (size == 0)
+    return 0;
+  size_t want = size * count, left = m->n - m->off;
+  size_t got = (want < left ? want : left) / size;
+  memcpy(ptr, m->p + m->off, got * size);
+  m->off += got * size;
+  return got;
+}
+
 int _tmain(int argc, const char_t** argv)
 {
   COMPILER_RESULTS cr;
@@ -3520,6 +3570,8 @@ int _tmain(int argc, const char_t** argv)
 
   if (docscan_json)
     file_vars = true;
+
+  docscan_enc_set_store(docscan_encrypt_store);
 
 #if !(defined(_WIN32) && defined(_UNICODE))
   if (docscan_backup_dir != NULL)
@@ -3707,10 +3759,52 @@ int _tmain(int argc, const char_t** argv)
     {
       YR_STREAM stream;
 
-      stream.user_data = fh;
-      stream.read = (YR_STREAM_READ_FUNC) fread;
+      // DocScan: compiled rules stored encrypted (yarac --docscan-encrypt) - decrypted in memory
+      char magic[DOCSCAN_ENC_MAGIC_LEN];
+      size_t mr = fread(magic, 1, sizeof(magic), fh);
+      fseek(fh, 0, SEEK_SET);
+      if (docscan_enc_is(magic, mr))
+      {
+        result = ERROR_CORRUPT_FILE;
+        uint8_t* enc = NULL;
+        size_t en = 0, cap = 0, r;
+        do
+        {
+          if (en + 65536 > cap)
+          {
+            cap = cap ? cap * 2 : 1 << 20;
+            uint8_t* nb = (uint8_t*) realloc(enc, cap);
+            if (nb == NULL)
+            {
+              free(enc);
+              enc = NULL;
+              break;
+            }
+            enc = nb;
+          }
+          r = fread(enc + en, 1, 65536, fh);
+          en += r;
+        } while (r == 65536);
+        uint8_t* plain;
+        size_t pl;
+        if (enc != NULL && docscan_enc_open(enc, en, &plain, &pl) == 0)
+        {
+          docscan_mem_stream ms = {plain, pl, 0};
+          stream.user_data = &ms;
+          stream.read = docscan_mem_read;
+          result = yr_rules_load_stream(&stream, &rules);
+          memset(plain, 0, pl);
+          docscan_enc_free(plain);
+        }
+        free(enc);
+      }
+      else
+      {
+        stream.user_data = fh;
+        stream.read = (YR_STREAM_READ_FUNC) fread;
 
-      result = yr_rules_load_stream(&stream, &rules);
+        result = yr_rules_load_stream(&stream, &rules);
+      }
 
       fclose(fh);
 

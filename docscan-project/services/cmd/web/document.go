@@ -10,13 +10,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"time"
+
+	"docscan/services/pkg/dsenc"
 )
 
 var shaRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -273,15 +274,11 @@ func readStored(f string) (text string, truncated bool, st os.FileInfo) {
 	if err != nil {
 		return "", false, nil
 	}
-	fh, err := os.Open(f)
+	b, err := dsenc.ReadFile(f) // the store is encrypted (pkg/dsenc); files of older versions are in clear
 	if err != nil {
 		return "", false, nil
 	}
-	defer fh.Close()
-	b := make([]byte, objectsShown+1)
-	n, _ := io.ReadFull(fh, b)
-	b = b[:n]
-	if n > objectsShown {
+	if len(b) > objectsShown {
 		b, truncated = b[:objectsShown], true
 	}
 	return strings.ReplaceAll(strings.TrimPrefix(string(b), "\ufeff"), "\r\n", "\n"), truncated, st

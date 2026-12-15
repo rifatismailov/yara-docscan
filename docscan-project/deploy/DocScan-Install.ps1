@@ -24,13 +24,13 @@ param(
   [switch]  $DetectOnly,            # -> install.ps1 -DetectOnly (no disarm, alerts only)
   [switch]  $NoCritical,            # -> install.ps1 -NoCritical (no critical-information check on this PC; the critical
                                     #    rules come with the rules package)
-  [string]  $Whitelist = "",        # whitelist.json: local / UNC path or http(s) URL -> install.ps1 -Whitelist
-  [string]  $Blacklist = "",        # blacklist.json: local / UNC path or http(s) URL -> install.ps1 -Blacklist
-  [string]  $ListsToken = "",       # token for private -Whitelist / -Blacklist URLs and a closed -ListsUrl mirror (or $env:DOCSCAN_LISTS_TOKEN)
+  [string]  $Whitelist = "",        # exceptions (whitelist.json): local / UNC path or http(s) URL -> install.ps1 -Whitelist
+  [string]  $ListsToken = "",       # token for a private -Whitelist URL and a closed -ListsUrl mirror (or $env:DOCSCAN_LISTS_TOKEN)
   [switch]  $NoWhitelist,           # -> install.ps1 -NoWhitelist
-  [switch]  $NoBlacklist,           # -> install.ps1 -NoBlacklist
+  [string]  $Blacklist = "",        # obsolete (the black list was removed in v1.0.11): accepted and ignored
+  [switch]  $NoBlacklist,           # obsolete: accepted and ignored
   [string[]]$WatchPath,             # -> install.ps1 -WatchPath
-  [switch]  $NoAvExclusion,         # -> install.ps1 -NoAvExclusion
+  [switch]  $NoAvExclusion,         # obsolete, ignored (DocScan adds no antivirus exclusions any more)
   [switch]  $QuarantineGeneral,     # -> install.ps1 -QuarantineGeneral
   [string]  $MacroUpload = "",      # -> install.ps1 -MacroUpload (collector URL); empty - macro code stays on the PC
   [ValidateSet("", "go", "ps")]
@@ -65,7 +65,7 @@ if ($Version -and $Version -notmatch '^(v\d+\.\d+\.\d+|\d{8}-[0-9a-f]+)$') { Fai
 # release tags: vX.Y.Z; the releases before v1.0.0 were tagged docscan-<date>-<commit>
 $tag = if ($Version -match '^v') { $Version } else { "docscan-$Version" }
 if ($Whitelist -and $NoWhitelist) { Fail "-Whitelist and -NoWhitelist together" }
-if ($Blacklist -and $NoBlacklist) { Fail "-Blacklist and -NoBlacklist together" }
+if ($Blacklist -or $NoBlacklist) { Write-Warning "-Blacklist / -NoBlacklist: the black list was removed in v1.0.11 - ignored" }
 
 $asset = "DocScan-windows-x64.zip"
 $base = if ($Version) { "https://github.com/$Repo/releases/download/$tag" } else { "https://github.com/$Repo/releases/latest/download" }
@@ -99,13 +99,11 @@ try {
   # 3) parameters for install.ps1 (same process with splatting: -File cannot pass arrays)
   $p = @{}
   if ($DetectOnly)        { $p.DetectOnly = $true }
-  if ($NoAvExclusion)     { $p.NoAvExclusion = $true }
   if ($QuarantineGeneral) { $p.QuarantineGeneral = $true }
   if ($WatchPath)         { $p.WatchPath = $WatchPath }
   if ($MacroUpload)       { $p.MacroUpload = $MacroUpload }
   if ($NoCritical)        { $p.NoCritical = $true }
   if ($NoWhitelist)       { $p.NoWhitelist = $true }
-  if ($NoBlacklist)       { $p.NoBlacklist = $true }
   if ($WatcherEngine)     { $p.WatcherEngine = $WatcherEngine }
   if ($Workers -gt 0)     { $p.Workers = $Workers }
   if ($UpdateMode)        { $p.UpdateMode = $UpdateMode }
@@ -122,8 +120,8 @@ try {
   if ($WebPort -gt 0)     { $p.WebPort = $WebPort }
   if ($Rules)             { $p.Rules = $Rules }
 
-  # white / black lists: without -Whitelist / -Blacklist the lists a PC already has stay (install.ps1 checks the format)
-  foreach ($l in @(@{ Src = $Whitelist; Key = "Whitelist"; File = "whitelist.json" }, @{ Src = $Blacklist; Key = "Blacklist"; File = "blacklist.json" })) {
+  # exceptions: without -Whitelist the exceptions a PC already has stay (install.ps1 checks the format)
+  foreach ($l in @(@{ Src = $Whitelist; Key = "Whitelist"; File = "whitelist.json" })) {
     if (-not $l.Src) { continue }
     $dst = Join-Path $work $l.File
     if ($l.Src -match '^https?://') {
