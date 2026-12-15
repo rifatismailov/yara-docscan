@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// an own program blocked on the desktop: "add an exception and restore" -> local white list + the file is back
+// an own program quarantined by a rule: "add an exception and restore" -> local exception + the file is back
 func TestExceptionAndRestore(t *testing.T) {
 	_, p, do := signedIn(t)
 	desk := filepath.Join(p.data, "Users", "anna", "Desktop")
@@ -25,16 +25,13 @@ func TestExceptionAndRestore(t *testing.T) {
 	sha := hex.EncodeToString(h[:])
 	os.WriteFile(filepath.Join(p.quarantine(), "OurApp.exe.0.docscan-bak"), body, 0o600)
 	os.WriteFile(filepath.Join(p.quarantine(), "OurApp.exe.1.docscan-bak"), []byte("another file with this name"), 0o600)
-	rec := `{"timestamp":"` + time.Now().Format("2006-01-02T15:04:05.000-07:00") + `","event":"ListSweep","verdict":"HIGH","disarm":"quarantined","docfile":{"path":` + jsonStr(app) + `,"name":"OurApp.exe","sha256":"` + sha + `"},"list":{"list":"black","source":"mirror","by":"path","comment":"no programs on the desktop"}}` + "\n"
+	rec := `{"timestamp":"` + time.Now().Format("2006-01-02T15:04:05.000-07:00") + `","event":"Created","verdict":"HIGH","disarm":"quarantined","docfile":{"path":` + jsonStr(app) + `,"name":"OurApp.exe","sha256":"` + sha + `"},"matched_rules":["Some_Vendor_Rule"]}` + "\n"
 	appendLine(p.resultsLog(), []byte(rec))
 
 	det := do("GET", "/detections", nil).Body.String()
 	m := regexp.MustCompile(`/record\?f=(\d+)&(?:amp;)?o=(\d+)`).FindStringSubmatch(det)
 	if m == nil {
 		t.Fatal("no record link")
-	}
-	if !strings.Contains(det, "black / path (mirror)") {
-		t.Fatal("the list source is not shown")
 	}
 	page := do("GET", "/record?f="+m[1]+"&o="+m[2], nil).Body.String()
 	if !strings.Contains(page, "Дозволити і повернути файл") {
@@ -48,7 +45,7 @@ func TestExceptionAndRestore(t *testing.T) {
 	if w := do("POST", "/exceptions/add", url.Values{"kind": {"white"}, "path": {`Desktop\OurApp.exe`}, "comment": {"x"}}); !strings.Contains(w.Body.String(), "не збережено") {
 		t.Fatalf("bad entry: %s", w.Body.String())
 	}
-	if fileExists(p.listFile("white", true)) {
+	if fileExists(p.listFile(true)) {
 		t.Fatal("a refused entry was written")
 	}
 	w := do("POST", "/exceptions/add", url.Values{"kind": {"white"}, "path": {app}, "sha": {sha}, "scope": {"exact"},
@@ -62,7 +59,7 @@ func TestExceptionAndRestore(t *testing.T) {
 	if fileExists(filepath.Join(p.quarantine(), "OurApp.exe.0.docscan-bak")) || !fileExists(filepath.Join(p.quarantine(), "OurApp.exe.1.docscan-bak")) {
 		t.Fatal("only the copy with the same sha256 must leave the quarantine")
 	}
-	l, err := readList(p.listFile("white", true), "white")
+	l, err := readList(p.listFile(true))
 	if err != nil || len(l.Entries) != 1 || l.Entries[0].SHA256 != sha || l.Entries[0].By != "admin" {
 		t.Fatalf("local white list: %+v %v", l, err)
 	}
@@ -76,7 +73,7 @@ func TestExceptionAndRestore(t *testing.T) {
 	if w := do("POST", "/exceptions/remove", url.Values{"kind": {"white"}, "i": {"0"}}); w.Code != http.StatusSeeOther {
 		t.Fatalf("remove: %d", w.Code)
 	}
-	l, _ = readList(p.listFile("white", true), "white")
+	l, _ = readList(p.listFile(true))
 	if len(l.Entries) != 0 {
 		t.Fatal("entry not removed")
 	}

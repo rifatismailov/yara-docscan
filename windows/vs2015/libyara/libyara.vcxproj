@@ -272,6 +272,7 @@
     <ClCompile Include="..\..\..\libyara\modules\docscan\inspect_ole.c" />
     <ClCompile Include="..\..\..\libyara\modules\docscan\lnk.c" />
     <ClCompile Include="..\..\..\libyara\modules\docscan\disarm.c" />
+    <ClCompile Include="..\..\..\libyara\modules\docscan\dsenc.c" />
     <ClCompile Include="..\..\..\libyara\modules\tests\tests.c" />
     <ClCompile Include="..\..\..\libyara\modules\time\time.c" />
     <ClCompile Include="..\..\..\libyara\notebook.c" />

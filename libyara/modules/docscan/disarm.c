@@ -2,6 +2,7 @@
    Cures a document in place (backup first). Uses miniz to rebuild OOXML zips. */
 
 #include <yara/docscan_disarm.h>
+#include <yara/docscan_enc.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -132,7 +133,19 @@ static int backup(const char* path, const char* backup_dir)
     fprintf(stderr, "docscan-disarm: cannot read %s for backup (errno %d)\n", path, errno);
     return -1;
   }
-  int rc = write_file(bak, b, n);
+  // yara --docscan-encrypt-store (the watcher): the copy is stored encrypted (yara/docscan_enc.h) - the
+  // quarantine holds malicious files, an antivirus on the PC must not see them in clear
+  const void* wb;
+  size_t wn;
+  void* tofree;
+  if (docscan_enc_store_buf(b, n, &wb, &wn, &tofree) != 0)
+  {
+    fprintf(stderr, "docscan-disarm: cannot encrypt the backup of %s\n", path);
+    free(b);
+    return -1;
+  }
+  int rc = write_file(bak, wb, wn);
+  docscan_enc_free(tofree);
   if (rc != 0)
     fprintf(stderr, "docscan-disarm: cannot write backup %s (errno %d)\n", bak, errno);
   free(b);

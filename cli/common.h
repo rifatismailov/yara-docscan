@@ -40,6 +40,11 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 char* unicode_to_ansi(const char_t* str);
 #endif
 
+// DocScan encrypted rules (common.c): file -> encrypted?; its text decrypted; the text with includes in place
+int docscan_rules_file_encrypted(const char* path_utf8);
+char* docscan_rules_read(const char* path_utf8, size_t* n);
+char* docscan_rules_load(const char* path_utf8);
+
 bool compile_files(
 	YR_COMPILER* compiler,
 	int argc,

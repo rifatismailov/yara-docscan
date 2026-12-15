@@ -115,7 +115,7 @@ func TestListsUpdate(t *testing.T) {
 		t.Errorf("list without .sig accepted")
 	}
 
-	// newer + black list: both installed
+	// newer: installed; a black list on the server is ignored, the old local black list files are removed
 	d2, s2b := signed(t, orgSeed, w2)
 	srv.put("whitelist.json", d2)
 	srv.put("whitelist.json.sig", s2b)
@@ -123,6 +123,9 @@ func TestListsUpdate(t *testing.T) {
 	db, sb := signed(t, orgSeed, b1)
 	srv.put("blacklist.json", db)
 	srv.put("blacklist.json.sig", sb)
+	for _, f := range []string{"blacklist.json", "blacklist.json.sig", "blacklist.local.json"} {
+		os.WriteFile(filepath.Join(e.u.dataDir, "lists", f), []byte("old"), 0o644)
+	}
 	e.u.lastErr = map[string]time.Time{}
 	if e.u.checkLists(now) {
 		t.Fatalf("newer lists rejected: %+v", e.records(t)[len(e.records(t))-1])
@@ -133,8 +136,10 @@ func TestListsUpdate(t *testing.T) {
 	if b, _ := os.ReadFile(white + ".prev"); string(b) != w1 {
 		t.Errorf("previous whitelist not kept as .prev")
 	}
-	if b, _ := os.ReadFile(filepath.Join(e.u.dataDir, "lists", "blacklist.json")); string(b) != b1 {
-		t.Errorf("blacklist not installed")
+	for _, f := range []string{"blacklist.json", "blacklist.json.sig", "blacklist.local.json"} {
+		if _, err := os.Stat(filepath.Join(e.u.dataDir, "lists", f)); err == nil {
+			t.Errorf("old %s not removed", f)
+		}
 	}
 
 	// schedule: next check after check_every_hours; an error -> in an hour
@@ -152,15 +157,15 @@ func TestListsUpdate(t *testing.T) {
 	}
 }
 
-// a black list with hash feeds is far larger than the old 8 MB limit: installed; over maxListBytes: refused
-func TestListsBigFeed(t *testing.T) {
+// a big list (far over the old 8 MB limit) is installed; over maxListBytes: refused
+func TestListsBig(t *testing.T) {
 	e, _ := newEnv(t, "https://unused.invalid/", "v1.0.0")
 	seed, pub, _ := manifest.NewSeed()
 	srv := &orgServer{files: map[string][]byte{}}
 	hs := httptest.NewServer(srv)
 	defer hs.Close()
 	e.u.cfg.Lists = Lists{URL: hs.URL + "/docscan/", CheckEveryHours: 24, PublicKeys: []string{pub}}
-	black := filepath.Join(e.u.dataDir, "lists", "blacklist.json")
+	white := filepath.Join(e.u.dataDir, "lists", "whitelist.json")
 
 	feed := func(serial, n int) string {
 		var b strings.Builder
@@ -169,7 +174,7 @@ func TestListsBigFeed(t *testing.T) {
 			if i > 0 {
 				b.WriteString(",\n")
 			}
-			fmt.Fprintf(&b, `{"sha256":"%064x","comment":"MalwareBazaar: AgentTesla (exe)","added":"2026-11-29","by":"malwarebazaar"}`, i+1)
+			fmt.Fprintf(&b, `{"sha256":"%064x","comment":"accounting build","added":"2026-11-29","by":"admin"}`, i+1)
 		}
 		b.WriteString("]}\n")
 		return b.String()
@@ -179,26 +184,26 @@ func TestListsBigFeed(t *testing.T) {
 		t.Fatalf("test list is only %d bytes", len(big))
 	}
 	d, s := signed(t, seed, big)
-	srv.put("blacklist.json", d)
-	srv.put("blacklist.json.sig", s)
+	srv.put("whitelist.json", d)
+	srv.put("whitelist.json.sig", s)
 	if e.u.checkLists(time.Now()) {
-		t.Fatalf("a %d MB feed list rejected: %+v", len(big)>>20, e.records(t))
+		t.Fatalf("a %d MB list rejected: %+v", len(big)>>20, e.records(t))
 	}
-	if b, _ := os.ReadFile(black); len(b) != len(big) {
-		t.Fatalf("blacklist.json not installed (%d of %d bytes)", len(b), len(big))
+	if b, _ := os.ReadFile(white); len(b) != len(big) {
+		t.Fatalf("whitelist.json not installed (%d of %d bytes)", len(b), len(big))
 	}
 
 	// over the limit: refused, the installed list stays
 	huge := big[:len(big)-3] + strings.Repeat(" ", maxListBytes-len(big)+10) + "]}\n"
 	huge = strings.Replace(huge, `"serial":1,`, `"serial":2,`, 1)
 	d, s = signed(t, seed, huge)
-	srv.put("blacklist.json", d)
-	srv.put("blacklist.json.sig", s)
+	srv.put("whitelist.json", d)
+	srv.put("whitelist.json.sig", s)
 	e.u.lastErr = map[string]time.Time{}
 	if !e.u.checkLists(time.Now()) {
 		t.Fatal("a list over maxListBytes accepted")
 	}
-	if b, _ := os.ReadFile(black); len(b) != len(big) {
+	if b, _ := os.ReadFile(white); len(b) != len(big) {
 		t.Fatal("the installed list was replaced by one over the limit")
 	}
 }

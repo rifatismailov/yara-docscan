@@ -116,6 +116,7 @@ MODULES += libyara/modules/docscan/vba.c
 MODULES += libyara/modules/docscan/inspect_ole.c
 MODULES += libyara/modules/docscan/lnk.c
 MODULES += libyara/modules/docscan/disarm.c
+MODULES += libyara/modules/docscan/dsenc.c
 MODULES += libyara/modules/docscan/inspect_rar7z.c
 # RAR / 7z: vendored libarchive 3.8.11 (read-only subset) + liblzma 5.8.4 (raw decoders), see DOCSCAN.md
 MODULES += libyara/modules/docscan/vendor/libarchive/archive_acl.c

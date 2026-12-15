@@ -2,14 +2,15 @@ package main
 
 // Опис: docscan-project/DOCSCAN.md#lists — списки організації з її дзеркала.
 
-// Списки організації з її сервера (updater.json "lists"): раз на check_every_hours (24) — whitelist.json і
-// blacklist.json з lists.url (https:// або \\server\share\тека) разом з <файл>.sig. Ставиться лише список, що:
+// Винятки організації з її сервера (updater.json "lists"): раз на check_every_hours (24) — whitelist.json з
+// lists.url (https:// або \\server\share\тека) разом з whitelist.json.sig. Ставиться лише список, що:
 //   - підписаний ключем з lists.public_keys (ключ організації, окремий від ключа релізів);
 //   - проходить ту саму перевірку, що й у watcher (orglists.Parse);
 //   - має serial, БІЛЬШИЙ за встановлений (старий підписаний список повторно не підсунути).
 // Інакше лишається поточний список, у docscan-updates.json — "error" (component "lists"). Файлу на сервері немає
 // (і підпису теж) — цей список не публікується, нічого не робиться. Попередня версія — <файл>.prev (бекап).
-// Watcher підхоплює новий файл сам.
+// Watcher підхоплює новий файл сам. Чорний список прибрано (v1.0.11): blacklist*.json попередніх версій
+// видаляються з теки списків (removeObsoleteLists).
 
 import (
 	"errors"
@@ -26,11 +27,24 @@ import (
 	"docscan/services/pkg/orglists"
 )
 
-var listNames = []struct{ file, kind string }{{"whitelist.json", "white"}, {"blacklist.json", "black"}}
+const listFile = "whitelist.json"
 
-// maxListBytes — the largest list accepted: a black list with hash feeds (MalwareBazaar / ThreatFox / URLhaus,
-// ~140 bytes an entry) holds ~450 000 entries in 64 MB
+// maxListBytes — the largest list accepted (~140 bytes an entry: ~450 000 entries)
 const maxListBytes = 64 << 20
+
+// obsoleteLists — files of the removed black list (v1.0.11 and older)
+var obsoleteLists = []string{"blacklist.json", "blacklist.json.sig", "blacklist.json.prev", "blacklist.json.tmp",
+	"blacklist.local.json", "blacklist.local.json.prev"}
+
+// removeObsoleteLists — прибрати файли чорного списку попередніх версій (watcher їх більше не читає).
+func (u *Updater) removeObsoleteLists() {
+	for _, f := range obsoleteLists {
+		p := filepath.Join(u.listsDir(), f)
+		if err := os.Remove(p); err == nil {
+			u.log.Log("INFO", "lists: %s removed (the black list is no longer used)", p)
+		}
+	}
+}
 
 func (u *Updater) listsDir() string { return filepath.Join(u.dataDir, "lists") }
 
@@ -74,38 +88,35 @@ func (u *Updater) fetchOpt(base, name string, limit int64) ([]byte, error) {
 }
 
 // installedSerial — serial встановленого списку (0 — немає / без serial / не читається).
-func (u *Updater) installedSerial(file, kind string) int64 {
+func (u *Updater) installedSerial(file string) int64 {
 	b, err := os.ReadFile(filepath.Join(u.listsDir(), file))
 	if err != nil {
 		return 0
 	}
-	l, err := orglists.Parse(b, kind)
+	l, err := orglists.Parse(b)
 	if err != nil {
 		return 0
 	}
 	return l.Serial
 }
 
-// checkLists — одна перевірка обох списків; повертає, чи була помилка.
+// checkLists — одна перевірка винятків; повертає, чи була помилка.
 func (u *Updater) checkLists(now time.Time) bool {
-	failed := false
-	for _, ln := range listNames {
-		r := &Request{Component: "lists"}
-		from := u.installedSerial(ln.file, ln.kind)
-		o, ok := u.checkList(ln.file, ln.kind, from)
-		switch {
-		case !ok:
-			failed = true
-			u.reportError(Outcome{Status: "error", From: strconv.FormatInt(from, 10), Message: ln.file + ": " + o}, r, u.cfg.Lists.URL, now)
-		case o != "":
-			u.log.Log("INFO", "lists: %s", o)
-		}
+	u.removeObsoleteLists()
+	from := u.installedSerial(listFile)
+	o, ok := u.checkList(listFile, from)
+	switch {
+	case !ok:
+		u.reportError(Outcome{Status: "error", From: strconv.FormatInt(from, 10), Message: listFile + ": " + o}, &Request{Component: "lists"}, u.cfg.Lists.URL, now)
+		return true
+	case o != "":
+		u.log.Log("INFO", "lists: %s", o)
 	}
-	return failed
+	return false
 }
 
 // checkList -> (повідомлення, гаразд). Поставлений список записується як success.
-func (u *Updater) checkList(file, kind string, from int64) (string, bool) {
+func (u *Updater) checkList(file string, from int64) (string, bool) {
 	base := u.cfg.Lists.URL
 	data, err := u.fetchOpt(base, file, maxListBytes)
 	sig, serr := u.fetchOpt(base, file+".sig", 4096)
@@ -122,7 +133,7 @@ func (u *Updater) checkList(file, kind string, from int64) (string, bool) {
 	if err != nil {
 		return fmt.Sprintf("%v - not installed", err), false
 	}
-	l, err := orglists.Parse(data, kind)
+	l, err := orglists.Parse(data)
 	if err != nil {
 		return fmt.Sprintf("signed, but not a valid list: %v - not installed", err), false
 	}

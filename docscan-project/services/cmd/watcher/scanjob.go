@@ -693,11 +693,17 @@ func (co *coordinator) finishScan(r *scanRun) {
 	appendScanHistory(co.sc.dir, s)
 	co.w.cache.save()
 	co.sc.dirty = true
+	if co.onFinish != nil { // портативний режим (portable.go): скан закінчено — звіт і вихід
+		co.onFinish(s)
+	}
 }
 
 // onDrives — новий список дисків: новий знімний носій — авто-скан, вилучений — зупинити його скан.
 func (co *coordinator) onDrives(list []drives.Drive) {
 	sc := &co.sc
+	if co.w.portable { // портативний режим: лише свій скан, вставлені носії самі не скануються
+		return
+	}
 	cur := map[string]drives.Drive{}
 	for _, d := range list {
 		if d.Removable() {

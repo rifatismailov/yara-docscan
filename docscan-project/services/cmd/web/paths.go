@@ -39,9 +39,9 @@ func (p paths) quarantine() string { return filepath.Join(p.data, "quarantine") 
 func (p paths) scanDir() string    { return filepath.Join(p.data, "scan") }
 func (p paths) macroDir() string   { return filepath.Join(p.data, "macros") }
 
-// listFile — файл списку: kind white | black, local — цього ПК (інакше — з дзеркала організації).
-func (p paths) listFile(kind string, local bool) string {
-	n := kind + "list"
+// listFile — файл винятків: local — цього ПК (інакше — з дзеркала організації).
+func (p paths) listFile(local bool) string {
+	n := "whitelist"
 	if local {
 		n += ".local"
 	}

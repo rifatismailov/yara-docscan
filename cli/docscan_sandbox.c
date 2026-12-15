@@ -10,6 +10,7 @@
 #include <string.h>
 #include <wchar.h>
 #include <yara/docscan_disarm.h>
+#include <yara/docscan_enc.h>
 
 // ================================================================ in-process confinement
 // A job object with ActiveProcessLimit = 1 (no child process: cmd / powershell fail to start), UI limits
@@ -838,7 +839,12 @@ static void apply_records(const docscan_broker_cfg* cfg, const char* buf, size_t
       FILE* fh = wfopen_utf8(cfg->extract_utf8, L"wb");
       if (fh != NULL)
       {
-        fwrite(p, 1, n, fh);
+        const void* wb;  // --docscan-encrypt-store: written encrypted (yara/docscan_enc.h)
+        size_t wn;
+        void* tofree;
+        if (docscan_enc_store_buf(p, n, &wb, &wn, &tofree) == 0)
+          fwrite(wb, 1, wn, fh);
+        docscan_enc_free(tofree);
         fclose(fh);
       }
     }
@@ -847,7 +853,12 @@ static void apply_records(const docscan_broker_cfg* cfg, const char* buf, size_t
       FILE* fh = wfopen_utf8(cfg->objects_utf8, L"wb");
       if (fh != NULL)
       {
-        fwrite(p, 1, n, fh);
+        const void* wb;  // --docscan-encrypt-store: written encrypted (yara/docscan_enc.h)
+        size_t wn;
+        void* tofree;
+        if (docscan_enc_store_buf(p, n, &wb, &wn, &tofree) == 0)
+          fwrite(wb, 1, wn, fh);
+        docscan_enc_free(tofree);
         fclose(fh);
       }
     }

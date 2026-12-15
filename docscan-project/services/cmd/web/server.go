@@ -87,7 +87,6 @@ var routes = map[string]func(*server, *req){
 	"/scan/usb":           (*server).scanUSB,
 	"/scan/browse":        (*server).browse,
 	"/mode":               (*server).mode,
-	"/pause":              (*server).pause,
 	"/exceptions":         (*server).exceptions,
 	"/exceptions/add":     (*server).exceptionAdd,
 	"/exceptions/remove":  (*server).exceptionRemove,

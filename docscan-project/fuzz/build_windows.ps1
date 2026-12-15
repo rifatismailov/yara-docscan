@@ -16,7 +16,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -products * -latest -property installationPath
 $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
 $m = "$Repo\libyara\modules\docscan"
-$src = "inspect_ooxml inspect_ole inspect_rtf inspect_pdf inspect_rar7z lnk rels zip miniz cfb oleobj msovba vba search magic disarm text critical" -split " " |
+$src = "inspect_ooxml inspect_ole inspect_rtf inspect_pdf inspect_rar7z lnk rels zip miniz cfb oleobj msovba vba search magic disarm dsenc text critical" -split " " |
        % { "`"$m\$_.c`"" }
 # RAR / 7z: the vendored libarchive + liblzma
 $src += Get-ChildItem "$m\vendor\libarchive\*.c", "$m\vendor\xz\*.c" | % { "`"$($_.FullName)`"" }

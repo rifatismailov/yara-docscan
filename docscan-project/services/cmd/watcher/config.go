@@ -53,9 +53,8 @@ type Config struct {
 	MacroUpload        string
 	MacroKeepDays      int
 	MacroMaxMB         int
-	Settings           string // settings.json (settings.go): mode, black list pause, folders, workers - over these flags
-	Whitelist          string // whitelist.json of the organisation (lists.go)
-	Blacklist          string // blacklist.json of the organisation (lists.go)
+	Settings           string // settings.json (settings.go): mode, removable media, folders, workers - over these flags
+	Whitelist          string // whitelist.json: the organisation's exceptions (lists.go)
 	CriticalRules      string
 	CriticalOut        string
 	CriticalExt        []string
@@ -65,6 +64,7 @@ type Config struct {
 	MaxWorkers         int
 	CpuTarget, CpuHigh int
 	ScanTimeout        time.Duration
+	SkipDirs           []string // never scanned (portable.go: the DocScan folder on the USB stick itself)
 
 	// клієнт служби (scancli.go): покласти запит на скан і вийти — сам скан робить служба
 	ScanDocs   bool
@@ -145,8 +145,10 @@ func parseConfig(args []string) (*Config, error) {
 	fs.IntVar(&c.MacroMaxMB, "MacroMaxMB", 500, "macro store size limit, MB")
 	fs.StringVar(&c.CriticalRules, "CriticalRules", "", "critical-information rules: a .yar or a folder of .yar (<InstallDir>\\rules\\critical: critical\\*.yar of the rules package); empty = off")
 	fs.StringVar(&c.Settings, "Settings", "", `settings.json over these parameters (default <OutDir>\..\settings.json; written by the web interface)`)
-	fs.StringVar(&c.Whitelist, "Whitelist", "", "white list of the organisation (whitelist.json): matching files are not scanned; re-read when it changes")
-	fs.StringVar(&c.Blacklist, "Blacklist", "", "black list of the organisation (blacklist.json): matching files -> HIGH, quarantine; re-read when it changes")
+	fs.StringVar(&c.Whitelist, "Whitelist", "", "exceptions of the organisation (whitelist.json; whitelist.local.json next to it - this PC's): matching files are not scanned; re-read when it changes")
+	// the black list was removed (v1.0.11): the parameter of an older install is accepted and ignored, so the
+	// service still starts until install.ps1 rewrites its parameters
+	fs.String("Blacklist", "", "obsolete, ignored (the black list was removed)")
 	fs.StringVar(&c.CriticalOut, "CriticalOut", "", `E5Search queue (default <OutDir>\..\critical\critical.json)`)
 	fs.Var(critExt, "CriticalExt", "extra extensions watched with the critical check on")
 	fs.Var(docExt, "DocExt", "document extensions")

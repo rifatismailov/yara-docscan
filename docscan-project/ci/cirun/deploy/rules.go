@@ -9,6 +9,10 @@ package deploy
 //
 // Номер — vX.Y.Z окремо від програми (найбільший v-тег репозиторію правил + bump). Перед пакуванням правила
 // компілюються нашим yarac так само, як на ПК (зовнішні змінні DocScan): не компілюються — релізу немає.
+//
+// Файли правил (.yar, .yara, .rule; усе, крім LICENSE* / *.txt / *.md — dsenc.IsRuleFile) лягають у пакет
+// ЗАШИФРОВАНИМИ (services/pkg/dsenc): на ПК відкритого тексту сигнатур немає, антивірус на них не спрацьовує;
+// yara64 / yarac розшифровують у пам'яті. Перед пакуванням зашифрована копія компілюється тим самим yarac.
 
 import (
 	"archive/zip"
@@ -21,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"docscan/services/pkg/dsenc"
 	"docscan/services/pkg/manifest"
 )
 
@@ -57,6 +62,9 @@ func PrepareRules(rulesDir, repo, tag, commit, yarac, seedB64, outDir, critical,
 	os.Remove(yarc)
 	if err != nil {
 		return nil, fmt.Errorf("the rules do not compile (%s): %s", yarac, strings.TrimSpace(string(out)))
+	}
+	if err := checkEncrypted(rulesDir, yarac, outDir); err != nil {
+		return nil, err
 	}
 	r := &RulesRelease{Repo: repo, Tag: tag, Commit: commit, Dir: outDir}
 	extra := map[string]string{}
@@ -133,7 +141,7 @@ func zipRules(dir, dst, version string, extra map[string]string) error {
 		if fi.IsDir() || rel == "VERSION.txt" {
 			return nil
 		}
-		return addFile(w, rel, p)
+		return addRuleFile(w, rel, p)
 	})
 	if err != nil {
 		return err
@@ -144,7 +152,7 @@ func zipRules(dir, dst, version string, extra map[string]string) error {
 	}
 	sort.Strings(names)
 	for _, n := range names {
-		if err := addFile(w, n, extra[n]); err != nil {
+		if err := addRuleFile(w, n, extra[n]); err != nil {
 			return err
 		}
 	}
@@ -171,6 +179,75 @@ func zipFiles(dst string, files ...string) error {
 		}
 	}
 	return w.Close()
+}
+
+// addRuleFile — файл правил у пакет зашифрованим (dsenc.IsRuleFile), решту (ліцензії) — як є.
+func addRuleFile(w *zip.Writer, name, path string) error {
+	if !dsenc.IsRuleFile(name) {
+		return addFile(w, name, path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	st, _ := os.Stat(path)
+	if !dsenc.Is(b) {
+		b = dsenc.Seal(b)
+	}
+	o, err := w.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store, Modified: st.ModTime()}) // шифротекст не стискається
+	if err != nil {
+		return err
+	}
+	_, err = o.Write(b)
+	return err
+}
+
+// checkEncrypted — зашифрована копія правил (як у пакеті) компілюється тим самим yarac: yarac без підтримки
+// зашифрованих правил (старий) — релізу немає.
+func checkEncrypted(rulesDir, yarac, outDir string) error {
+	tmp := filepath.Join(outDir, "check-encrypted")
+	os.RemoveAll(tmp)
+	defer os.RemoveAll(tmp)
+	err := filepath.Walk(rulesDir, func(p string, fi os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(rulesDir, p)
+		rel = filepath.ToSlash(rel)
+		if rel == "." {
+			return nil
+		}
+		if skipRules(rel) {
+			if fi.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if fi.IsDir() || !dsenc.IsRuleFile(rel) {
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(tmp, filepath.FromSlash(rel))
+		os.MkdirAll(filepath.Dir(dst), 0o755)
+		return os.WriteFile(dst, dsenc.Seal(b), 0o644)
+	})
+	if err != nil {
+		return err
+	}
+	yarc := filepath.Join(outDir, "check-encrypted.yarc")
+	defer os.Remove(yarc)
+	out, err := exec.Command(yarac, "-w", "--docscan-encrypt", "-d", "filename=", "-d", "filepath=", "-d", "extension=", "-d", "filetype=", "-d", "owner=",
+		filepath.Join(tmp, "docscan-index.yar"), yarc).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("the encrypted rules do not compile (%s - a yarac without DocScan encryption?): %s", yarac, strings.TrimSpace(string(out)))
+	}
+	if b, _ := os.ReadFile(yarc); !dsenc.Is(b) {
+		return fmt.Errorf("%s --docscan-encrypt wrote the compiled rules in clear", yarac)
+	}
+	return nil
 }
 
 func addFile(w *zip.Writer, name, path string) error {

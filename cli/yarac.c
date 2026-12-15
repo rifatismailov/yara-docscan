@@ -45,6 +45,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <stdlib.h>
 #include <string.h>
 #include <yara.h>
+#include <yara/docscan_enc.h>
 
 #include "args.h"
 #include "common.h"
@@ -71,6 +72,8 @@ static bool show_version = false;
 static bool show_help = false;
 static bool strict_escape = false;
 static bool fail_on_warnings = false;
+// --docscan-encrypt: the compiled rules are written encrypted (yara/docscan_enc.h; yara -C decrypts them in memory)
+static bool docscan_encrypt = false;
 static long max_strings_per_rule = DEFAULT_MAX_STRINGS_PER_RULE;
 
 #define USAGE_STRING \
@@ -91,6 +94,12 @@ args_option_t options[] = {
         MAX_ARGS_EXT_VAR,
         _T("define external variable"),
         _T("VAR=VALUE")),
+
+    OPT_BOOLEAN(
+        0,
+        _T("docscan-encrypt"),
+        &docscan_encrypt,
+        _T("write the compiled rules encrypted (DocScan store)")),
 
     OPT_BOOLEAN(
         0,
@@ -127,6 +136,32 @@ args_option_t options[] = {
 
     OPT_END(),
 };
+
+typedef struct
+{
+  uint8_t* p;
+  size_t n, cap;
+} docscan_mem_out;
+
+static size_t docscan_mem_write(const void* ptr, size_t size, size_t count, void* user_data)
+{
+  docscan_mem_out* m = (docscan_mem_out*) user_data;
+  size_t len = size * count;
+  if (m->n + len > m->cap)
+  {
+    size_t cap = m->cap ? m->cap : 1 << 20;
+    while (m->n + len > cap)
+      cap *= 2;
+    uint8_t* np = (uint8_t*) realloc(m->p, cap);
+    if (np == NULL)
+      return 0;
+    m->p = np;
+    m->cap = cap;
+  }
+  memcpy(m->p + m->n, ptr, len);
+  m->n += len;
+  return count;
+}
 
 static void report_error(
     int error_level,
@@ -264,7 +299,28 @@ int _tmain(int argc, const char_t** argv)
 
   FILE* fh = _tfopen(argv[argc - 1], _T("wb"));
 
-  if (fh != NULL)
+  if (fh != NULL && docscan_encrypt)
+  {
+    // compiled in memory, sealed, then written: no clear copy on disk
+    docscan_mem_out mo = {NULL, 0, 0};
+    YR_STREAM stream;
+    stream.user_data = &mo;
+    stream.write = docscan_mem_write;
+    result = yr_rules_save_stream(rules, &stream);
+    uint8_t* enc = NULL;
+    size_t en = 0;
+    if (result == ERROR_SUCCESS && (mo.p == NULL || docscan_enc_seal(mo.p, mo.n, &enc, &en) != 0))
+      result = ERROR_INSUFFICIENT_MEMORY;
+    if (result == ERROR_SUCCESS && fwrite(enc, 1, en, fh) != en)
+      result = ERROR_COULD_NOT_OPEN_FILE;
+    if (mo.p != NULL)
+      memset(mo.p, 0, mo.n);
+    free(mo.p);
+    docscan_enc_free(enc);
+    if (fclose(fh) != 0 && result == ERROR_SUCCESS)
+      result = ERROR_COULD_NOT_OPEN_FILE;
+  }
+  else if (fh != NULL)
   {
     YR_STREAM stream;
 

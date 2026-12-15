@@ -1,6 +1,6 @@
 package main
 
-// Сторінка «Режим»: повний / detect only і пауза блокування заблокованих файлів (settings.json). Watcher застосовує
+// Сторінка «Режим»: повний / detect only (settings.json). Watcher застосовує
 // зміни сам, за 5 с, без перезапуску; install.json синхронізується, щоб install.ps1 -Reuse не повернув старий режим.
 // Теки під наглядом і кількість сканувань у вебі не змінюються — їх задає інсталятор (-WatchPath, -Workers).
 // Опис: docscan-project/DOCSCAN.md#web.
@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 )
 
 // settings.json — той самий формат, що services/cmd/watcher/settings.go
@@ -20,7 +19,7 @@ type wSettings struct {
 	DetectOnly           *bool    `json:"detect_only,omitempty"`
 	WatchPath            []string `json:"watch_path,omitempty"`
 	Workers              *int     `json:"workers,omitempty"`
-	BlacklistPausedUntil string   `json:"blacklist_paused_until,omitempty"`
+	BlacklistPausedUntil string   `json:"blacklist_paused_until,omitempty"` // від чорного списку (прибраний): лише щоб старий файл читався
 	BlacklistPausedBy    string   `json:"blacklist_paused_by,omitempty"`
 	USBScan              string   `json:"usb_scan,omitempty"` // off | detect | full; "" — як режим (scan.go)
 }
@@ -47,27 +46,6 @@ func writeSettings(p paths, s wSettings) error {
 	err := writeFileAtomic(p.settingsFile(), append(b, '\n'), 0o644)
 	markWeb(p.settingsFile())
 	return err
-}
-
-// pauseState — пауза чорного списку для сторінок.
-type pauseState struct {
-	On     bool
-	Manual bool
-	Until  time.Time
-	By     string
-}
-
-func pauseOf(s wSettings, now time.Time) pauseState {
-	switch v := strings.TrimSpace(s.BlacklistPausedUntil); v {
-	case "":
-	case "manual":
-		return pauseState{On: true, Manual: true, By: s.BlacklistPausedBy}
-	default:
-		if t, err := time.Parse(time.RFC3339, v); err == nil && now.Before(t) {
-			return pauseState{On: true, Until: t, By: s.BlacklistPausedBy}
-		}
-	}
-	return pauseState{}
 }
 
 // effectiveDetectOnly — режим, у якому зараз працює watcher: settings.json, інакше параметр служби / install.json.
@@ -110,8 +88,6 @@ func syncInstallJSON(p paths, detect bool) error {
 type modeData struct {
 	DetectOnly bool
 	Source     string
-	Pause      pauseState
-	Today      string
 }
 
 func (s *server) mode(q *req) {
@@ -120,7 +96,7 @@ func (s *server) mode(q *req) {
 		s.render(q, "mode", "Режим", err)
 		return
 	}
-	d := modeData{Pause: pauseOf(set, time.Now()), Today: endOfDay(time.Now()).Format("15:04")}
+	var d modeData
 	d.DetectOnly, d.Source = s.effectiveDetectOnly(set)
 	if q.r.Method != "POST" {
 		s.render(q, "mode", "Режим", d)
@@ -149,51 +125,4 @@ func modeName(detect bool) string {
 		return "detect-only"
 	}
 	return "full"
-}
-
-func endOfDay(t time.Time) time.Time {
-	y, m, d := t.Date()
-	return time.Date(y, m, d, 23, 59, 59, 0, t.Location())
-}
-
-// pause — POST: for = 1h | 4h | today | manual | off. Пауза блокування (чорного списку), кнопки — на сторінці «Режим».
-func (s *server) pause(q *req) {
-	if q.r.Method != "POST" {
-		s.back(q, "/mode", "")
-		return
-	}
-	set, err := readSettings(s.p)
-	if err != nil {
-		s.render(q, "mode", "Режим", err)
-		return
-	}
-	now := time.Now()
-	var until, msg, action string
-	switch q.r.FormValue("for") {
-	case "1h":
-		until = now.Add(time.Hour).Format(time.RFC3339)
-	case "4h":
-		until = now.Add(4 * time.Hour).Format(time.RFC3339)
-	case "today":
-		until = endOfDay(now).Format(time.RFC3339)
-	case "manual":
-		until = "manual"
-	case "off":
-	default:
-		s.back(q, "/mode", "")
-		return
-	}
-	if until == "" {
-		set.BlacklistPausedUntil, set.BlacklistPausedBy = "", ""
-		action, msg = "blacklist-resumed", "блокування знову діє; наявні файли перевіряються ще раз"
-	} else {
-		set.BlacklistPausedUntil, set.BlacklistPausedBy = until, AdminUser
-		action, msg = "blacklist-paused", "блокування на паузі до "+until+": збіги із заблокованими — лише повідомлення, без карантину"
-	}
-	if err := writeSettings(s.p, set); err != nil {
-		s.render(q, "mode", "Режим", err)
-		return
-	}
-	s.audit(q.r, AdminUser, action, until)
-	s.back(q, "/mode", msg)
 }
