@@ -41,8 +41,9 @@
 #      file at once: -UpdateConfig <updater.json: file, UNC or URL> (the organisation's mirror, keys, lists), checked by
 #      docscan-updater -CheckConfig; -Update* / -Lists* given next to it change it. It installs
 #      only releases signed by the DocScan CI, never an older version, and rolls back when the new one does not start.
-#   9) the web interface "DocScan Web" (DocScanWeb, web\docscan-web.exe): https://127.0.0.1:<-WebPort 8741>/, HTTPS with
-#      a certificate made here and trusted by Windows (only 127.0.0.1 / localhost, not a CA), user admin with a
+#   9) the web interface "DocScan Web" (DocScanWeb, web\docscan-web.exe): https://docscan.localhost/ (port 443 when free:
+#      no IIS / RD Web, nothing else listening; -NoWeb443 - never) and always https://127.0.0.1:<-WebPort 8741>/, HTTPS with
+#      a certificate made here and trusted by Windows (only docscan.localhost / 127.0.0.1 / localhost, not a CA), user admin with a
 #      generated temporary password in <DataDir>\web\initial-password.txt (Administrators only; NOT printed - installer
 #      output ends up in GPO / RMM logs), valid 24 h or until the first sign-in. -NoWeb - none.
 # Running it again = update (the previous rules are kept in rules.prev\). The parameters of every install are kept in
@@ -89,6 +90,7 @@ param(
                                   # folder with rules-manifest.json/.sig + DocScan-rules.zip) - verified (CI signature) and installed
   [switch]  $NoWeb,               # no web interface (service DocScanWeb); an installed one is removed
   [int]     $WebPort = 8741,      # web interface: https://127.0.0.1:<port>/ (8740 is Anthophila_Hive's)
+  [switch]  $NoWeb443,            # no https://docscan.localhost/ on port 443 (only https://docscan.localhost:<WebPort>/)
   [switch]  $Reuse,               # take the parameters of the previous install (<DataDir>\install.json) - used by the updater
   [string]  $ResultFile = ""      # write {"ok":..,"version":..,"error":..} here at the end (the updater reads it)
 )
@@ -130,7 +132,7 @@ if ($Reuse) {
   foreach ($n in "WatchPath", "MacroUpload", "WatcherEngine", "Workers", "OssecDir", "WebPort") {
     if (-not $PSBoundParameters.ContainsKey($n) -and $null -ne $p.$n -and "$($p.$n)" -ne "") { Set-Variable -Name $n -Value $p.$n }
   }
-  foreach ($n in "QuarantineGeneral", "NoAvExclusion", "DetectOnly", "NoWazuhConfig", "KeepLegacy", "KeepLegacyYara", "NoCritical", "NoWeb") {
+  foreach ($n in "QuarantineGeneral", "NoAvExclusion", "DetectOnly", "NoWazuhConfig", "KeepLegacy", "KeepLegacyYara", "NoCritical", "NoWeb", "NoWeb443") {
     if (-not $PSBoundParameters.ContainsKey($n) -and $p.$n) { Set-Variable -Name $n -Value ([switch]$true) }
   }
   $WatchPath = @($WatchPath)
@@ -603,7 +605,7 @@ $keepParams = [ordered]@{
   WatchPath = @($WatchPath); MacroUpload = $MacroUpload; WatcherEngine = $WatcherEngine; Workers = $Workers; OssecDir = $OssecDir
   QuarantineGeneral = [bool]$QuarantineGeneral; NoAvExclusion = [bool]$NoAvExclusion; DetectOnly = [bool]$DetectOnly
   NoWazuhConfig = [bool]$NoWazuhConfig; KeepLegacy = [bool]$KeepLegacy; KeepLegacyYara = [bool]$KeepLegacyYara
-  NoCritical = [bool]$NoCritical; NoWeb = [bool]$NoWeb; WebPort = $WebPort
+  NoCritical = [bool]$NoCritical; NoWeb = [bool]$NoWeb; WebPort = $WebPort; NoWeb443 = [bool]$NoWeb443
 }
 # UTF-8 without BOM (Write-Text): docscan-updater (Go) reads these files
 Write-Text $InstallJson ([ordered]@{ installed = $verTitle; version = $relVer; time = (Get-Date).ToString("s"); history = $hist; params = $keepParams } | ConvertTo-Json -Depth 4)
@@ -698,16 +700,19 @@ if ((Test-Path -LiteralPath $updExe) -and ($updMode -ne "off" -or $listsUrlNow))
   Stop-Service -Name $UpdSvc -Force -EA SilentlyContinue; sc.exe delete $UpdSvc | Out-Null
 }
 
-# --- 9. web interface (DocScanWeb): https://127.0.0.1:<WebPort>/, HTTPS + admin password ---
+# --- 9. web interface (DocScanWeb): https://docscan.localhost/ (443) or :<WebPort>, HTTPS + admin password ---
+# docscan.localhost: the .localhost zone is reserved (RFC 6761), Chrome / Edge / Firefox open it on 127.0.0.1 by
+# themselves - no hosts file, no DNS. https://127.0.0.1:<WebPort>/ always works too (this script checks that one).
 $webExe = "$InstallDir\web\docscan-web.exe"
 $webDir = "$DataDir\web"
-$webUrl = "https://127.0.0.1:$WebPort/"
+$webProbe = "https://127.0.0.1:$WebPort/"
+$webUrl = "https://docscan.localhost:$WebPort/"
 $webPw = ""
 $webOn = $false
 if (-not $NoWeb -and (Test-Path -LiteralPath $webExe)) {
   # a broken web interface must not fail the install (the updater would roll back the protection): warning only
   try {
-    Step "web interface '$WebSvc' ($webUrl)"
+    Step "web interface '$WebSvc' (https://docscan.localhost/, $webProbe)"
     if ($WebPort -lt 1 -or $WebPort -gt 65535) { throw "-WebPort ${WebPort}: expected 1..65535" }
     New-Item -ItemType Directory -Force $webDir | Out-Null
     # the key and the password hash: SYSTEM and Administrators only (no inheritance from ProgramData: Users can read there)
@@ -722,11 +727,19 @@ if (-not $NoWeb -and (Test-Path -LiteralPath $webExe)) {
     if (-not (Test-Path "Cert:\LocalMachine\Root\$thumb")) {
       Import-Certificate -FilePath "$webDir\cert.cer" -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
     }
-    Write-Host "  certificate $thumb ($($Matches[3])), trusted for https://127.0.0.1"
+    Write-Host "  certificate $thumb ($($Matches[3])), trusted for https://docscan.localhost and https://127.0.0.1"
+    # port 443 only when nobody else needs it: IIS / RD Web Access (HTTP.sys, even stopped) or any listener now
+    # (our own service is stopped above). Busy later - docscan-web stays on $WebPort by itself (web.log: WARN)
+    $why443 = ""
+    if ($NoWeb443) { $why443 = "-NoWeb443" }
+    elseif (Get-Service -Name W3SVC -EA SilentlyContinue) { $why443 = "IIS (W3SVC) is installed" }
+    elseif (Get-NetTCPConnection -LocalPort 443 -State Listen -EA SilentlyContinue) { $why443 = "port 443 is busy" }
+    $nameListen = if ($why443) { "" } else { "127.0.0.1:443" }
+    if ($why443) { Write-Host "  https://docscan.localhost/ without a port: off ($why443) - https://docscan.localhost:$WebPort/" }
     $o = @(& $webExe -InitAuth -DataDir $DataDir -Listen "127.0.0.1:$WebPort" 2>&1 | % { "$_" })
     if ($LASTEXITCODE) { throw "password: $($o -join ' ')" }
     if ($o[-1] -match '^password (\S+)$') { $webPw = $Matches[1] }
-    $wbin = '"' + $webExe + '" -DataDir "' + $DataDir.TrimEnd('\') + '" -InstallDir "' + $InstallDir.TrimEnd('\') + '" -Listen 127.0.0.1:' + $WebPort
+    $wbin = '"' + $webExe + '" -DataDir "' + $DataDir.TrimEnd('\') + '" -InstallDir "' + $InstallDir.TrimEnd('\') + '" -Listen 127.0.0.1:' + $WebPort + ' -NameListen=' + $nameListen
     $wdesc = "DocScan: web interface of this PC ($webUrl)"
     if (Get-Service -Name $WebSvc -EA SilentlyContinue) {
       Set-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$WebSvc" -Name ImagePath -Value $wbin
@@ -742,9 +755,12 @@ if (-not $NoWeb -and (Test-Path -LiteralPath $webExe)) {
       $ok = $false
       for ($i = 0; $i -lt 20 -and -not $ok; $i++) {
         Start-Sleep -Milliseconds 500
-        try { $r = Invoke-WebRequest -UseBasicParsing "$($webUrl)login" -TimeoutSec 5; $ok = $r.StatusCode -eq 200 } catch { }
+        try { $r = Invoke-WebRequest -UseBasicParsing "$($webProbe)login" -TimeoutSec 5; $ok = $r.StatusCode -eq 200 } catch { }
       }
-      if ($ok) { Write-Host "  running: $webUrl answers over trusted HTTPS" } else { Write-Host "  started, but $webUrl does not answer yet - see $DataDir\results\web.log" -ForegroundColor Yellow }
+      # the address the service really got (443 or $WebPort) - docscan-web writes it at the start
+      $u = try { (Get-Content -LiteralPath "$webDir\url.txt" -EA Stop | Select-Object -First 1).Trim() } catch { "" }
+      if ($u -like "https://docscan.localhost*") { $webUrl = $u }
+      if ($ok) { Write-Host "  running: $webUrl (and $webProbe) answers over trusted HTTPS" } else { Write-Host "  started, but $webProbe does not answer yet - see $DataDir\results\web.log" -ForegroundColor Yellow }
     }
     $webOn = $true
   } catch {
@@ -795,7 +811,7 @@ Write-Host ("  exceptions: " + $(if (Test-Path -LiteralPath $whiteFile) { $white
 Write-Host ("  updates:    " + $(if ((Test-Path -LiteralPath $updExe) -and ($updMode -ne "off" -or $listsUrlNow)) { "service $UpdSvc, mode $updMode ($updCfg); records: $DataDir\results\docscan-updates.json" } else { "off" }))
 Write-Host "  commands:   docscan-watcher, docscan-web, docscan-updater (in PATH; open a new console)"
 if ($webOn) {
-  Write-Host "  web:        $webUrl  (user admin)"
+  Write-Host "  web:        $webUrl  (user admin; also $webProbe)"
   if ($webPw) {
     # the password itself is NOT printed: an installer run by GPO / RMM / Wazuh keeps its output in the logs of that tool
     Write-Host "              temporary password: in $webDir\initial-password.txt (Administrators only), valid 24 h;" -ForegroundColor Yellow

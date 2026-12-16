@@ -48,6 +48,7 @@ param(
   [double]  $ListsEveryHours = 0,   # -> install.ps1 -ListsEveryHours (default 24)
   [switch]  $NoWeb,                 # -> install.ps1 -NoWeb (no web interface)
   [int]     $WebPort = 0,           # -> install.ps1 -WebPort (default there: 8741)
+  [switch]  $NoWeb443,              # -> install.ps1 -NoWeb443 (no https://docscan.localhost/ on port 443)
   [string]  $Rules = ""             # rules bundle (DocScan-rules-bundle.zip of a yara-docscan-rules release): file, UNC or URL -> install.ps1 -Rules
 )
 $ErrorActionPreference = "Stop"
@@ -118,6 +119,7 @@ try {
   if ($ListsUrl -and ($ListsToken -or $env:DOCSCAN_LISTS_TOKEN)) { $p.ListsToken = $(if ($ListsToken) { $ListsToken } else { $env:DOCSCAN_LISTS_TOKEN }) }   # closed mirror
   if ($NoWeb)             { $p.NoWeb = $true }
   if ($WebPort -gt 0)     { $p.WebPort = $WebPort }
+  if ($NoWeb443)          { $p.NoWeb443 = $true }
   if ($Rules)             { $p.Rules = $Rules }
 
   # exceptions: without -Whitelist the exceptions a PC already has stay (install.ps1 checks the format)

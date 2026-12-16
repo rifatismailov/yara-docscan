@@ -1,5 +1,9 @@
-/* DocScan: lightweight scan of OOXML .rels XML for malicious external
-   relationships (no full XML parser; mirrors the checks in Inspect-Ooxml). */
+/* DocScan: легкий розбір OOXML-файлів зв'язків (*.rels) у пошуках шкідливих зовнішніх
+   зв'язків (без повноцінного XML-парсера; повторює перевірки з Inspect-Ooxml).
+
+   Що шукаємо: віддалений шаблон (attachedTemplate з http/UNC — template injection),
+   обробники протоколів (ms-msdt: тощо — Follina), зовнішні OLE-об'єкти та фрейми.
+   Хто викликає: docscan_inspect_ooxml (inspect_ooxml.c) для кожної частини *.rels пакета. */
 
 #ifndef DOCSCAN_RELS_H
 #define DOCSCAN_RELS_H
@@ -9,10 +13,12 @@
 
 #include "inspect.h"
 
-// Scans a decompressed *.rels document and updates *r:
-//   remote_template / protocol_handler / external_ole / external_frame
-// and captures the offending target into r->template_url.
-// part: name of the .rels file inside the package (recorded with each rel).
+// Розбирає розпакований документ *.rels (xml, size байтів, без NUL у кінці) і оновлює *r:
+//   remote_template / protocol_handler / external_ole / external_frame,
+// а перший підозрілий target записує в r->template_url. Кожен зовнішній зв'язок також
+// потрапляє в r->external_rels (сирий факт для правил; понад DOCSCAN_MAX_RELS —
+// external_rels_truncated).
+// part: ім'я файлу .rels усередині пакета (записується з кожним зв'язком; NULL -> "").
 void docscan_scan_rels(
     const uint8_t* xml,
     size_t size,

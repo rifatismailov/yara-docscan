@@ -13,8 +13,8 @@ import (
 func (s *server) audit(r *http.Request, user, action, detail string) {
 	wu := ""
 	if r != nil {
-		port, _ := strconv.Atoi(s.port)
-		wu = winUser(r.RemoteAddr, port) // хто з користувачів Windows (термінальний сервер: веб бачать усі)
+		port, _ := strconv.Atoi(s.localPort(r)) // 8741 або 443
+		wu = winUser(r.RemoteAddr, port)        // хто з користувачів Windows (термінальний сервер: веб бачать усі)
 	}
 	who := user
 	if wu != "" {

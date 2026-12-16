@@ -1,5 +1,14 @@
-/* DocScan: structural inspectors + the result they fill.
-   Plain C, no YARA dependency (take a buffer + size, fill docscan_result_t). */
+/* DocScan: структурні інспектори та результат, який вони заповнюють.
+
+   Що тут: структура docscan_result_t (усі факти про один документ), межі масивів фактів
+   (DOCSCAN_MAX_*), оголошення інспекторів за типами файлів і спільних допоміжних функцій
+   для запису фактів.
+
+   Хто використовує: docscan.c (виділяє результат, викликає інспектор за типом файлу й переносить
+   поля в змінні модуля YARA) та самі інспектори (inspect_*.c, oleobj.c, lnk.c ...).
+
+   Чистий C, без залежності від YARA: функції беруть буфер + розмір і заповнюють docscan_result_t.
+   Вхід — ворожий файл: кожен інспектор сам стежить за межами буфера, а масиви тут обмежені. */
 
 #ifndef DOCSCAN_INSPECT_H
 #define DOCSCAN_INSPECT_H
@@ -9,234 +18,247 @@
 
 #include "magic.h"
 
-// Raw facts exposed to rules (the policy file decides what they mean).
-// Arrays are capped; *_truncated tells a rule that more existed (padding a
-// document with junk entries must not hide the interesting ones silently).
-#define DOCSCAN_MAX_RELS     256
-#define DOCSCAN_MAX_ENTRIES  512
-#define DOCSCAN_MAX_EMBEDDED 64
-#define DOCSCAN_MAX_DDE      32
-#define DOCSCAN_MAX_PACKAGES 32
-#define DOCSCAN_MAX_ACTIVEX  32
-#define DOCSCAN_MAX_ALTCHUNK 16
-#define DOCSCAN_MAX_PARTS    64                   // parts handed to the 2nd (vendor) scan
-#define DOCSCAN_PART_MAX     (8u * 1024 * 1024)   // per part
-#define DOCSCAN_PARTS_BUDGET (32u * 1024 * 1024)  // all parts of one document
-#define DOCSCAN_MAX_ARCHIVE      1024                  // archive entries listed as facts
-#define DOCSCAN_MAX_ARCHIVE_DOCS 32                    // documents inside an archive that are inspected
-#define DOCSCAN_ARCHIVE_BUDGET   (128u * 1024 * 1024)  // bytes extracted from one archive for inspection
-#define DOCSCAN_ARCHIVE_LEVELS   3                     // archives inside archives that are opened
-#define DOCSCAN_ARCHIVE_WORK     (512u * 1024 * 1024)  // RAR / 7z: bytes decompressed in all (incl. the ones
-                                                       // skipped inside a solid block) - against bombs
+// Сирі факти для правил (що вони означають, вирішує файл політики).
+// Масиви обмежені; *_truncated повідомляє правилу, що елементів було більше (документ, набитий
+// сміттєвими записами, не повинен непомітно сховати цікаві).
+#define DOCSCAN_MAX_RELS     256                  // зовнішні зв'язки (external_rels)
+#define DOCSCAN_MAX_ENTRIES  512                  // частини ZIP (entries)
+#define DOCSCAN_MAX_EMBEDDED 64                   // вбудовані oleObject*.bin (embedded)
+#define DOCSCAN_MAX_DDE      32                   // інструкції полів DDE (dde)
+#define DOCSCAN_MAX_PACKAGES 32                   // вміст OLE Package (packages)
+#define DOCSCAN_MAX_ACTIVEX  32                   // елементи ActiveX (activex)
+#define DOCSCAN_MAX_ALTCHUNK 16                   // цілі altChunk (altchunks)
+#define DOCSCAN_MAX_PARTS    64                   // частини для 2-го сканування (правилами вендорів)
+#define DOCSCAN_PART_MAX     (8u * 1024 * 1024)   // на одну частину
+#define DOCSCAN_PARTS_BUDGET (32u * 1024 * 1024)  // на всі частини одного документа
+#define DOCSCAN_MAX_ARCHIVE      1024                  // записи архіву, що потрапляють у факти
+#define DOCSCAN_MAX_ARCHIVE_DOCS 32                    // документи всередині архіву, які перевіряються
+#define DOCSCAN_ARCHIVE_BUDGET   (128u * 1024 * 1024)  // байти, що розпаковуються з одного архіву для перевірки
+#define DOCSCAN_ARCHIVE_LEVELS   3                     // скільки рівнів вкладених архівів відкривається
+#define DOCSCAN_ARCHIVE_WORK     (512u * 1024 * 1024)  // RAR / 7z: усього розпакованих байтів (разом із тими,
+                                                       // що пропущені всередині solid-блока) — проти "бомб"
 
+// Зовнішній зв'язок (relationship) OOXML з TargetMode="External". Рядки обрізаються до розміру поля.
 typedef struct
 {
-  char part[192];    // the .rels file it came from, e.g. word/_rels/settings.xml.rels
-  char type[192];    // relationship Type URI
-  char target[512];  // Target as written in the file
+  char part[192];    // файл .rels, з якого зв'язок, напр. word/_rels/settings.xml.rels
+  char type[192];    // URI типу зв'язку (Type)
+  char target[512];  // Target як записано у файлі
 } docscan_rel_t;
 
+// Частина (запис) ZIP-контейнера OOXML.
 typedef struct
 {
-  char name[256];
-  uint64_t size;  // uncompressed size from the ZIP header
+  char name[256];  // ім'я частини в ZIP
+  uint64_t size;   // розмір після розпакування із заголовка ZIP
 } docscan_entry_t;
 
+// Запис архіву (ZIP / RAR / 7z / ISO) — для фактів archive_entries.
 typedef struct
 {
-  char name[256];   // path inside the archive
-  uint64_t size;    // uncompressed size from the ZIP header
-  int encrypted;    // password-protected entry: its content cannot be read
+  char name[256];   // шлях усередині архіву
+  uint64_t size;    // розмір після розпакування із заголовка
+  int encrypted;    // запис захищений паролем: його вміст не прочитати
 } docscan_archive_entry_t;
 
+// Вбудований об'єкт OOXML (embeddings/oleObject*.bin).
 typedef struct
 {
-  char name[256];
-  uint64_t size;
-  int is_pe;
-  int is_lnk;
+  char name[256];  // ім'я частини
+  uint64_t size;   // розмір у байтах
+  int is_pe;       // 1 — усередині програма (MZ..PE)
+  int is_lnk;      // 1 — усередині ярлик LNK
 } docscan_embedded_t;
 
+// Вміст OLE Package (потік Ole10Native): файл, вкладений у документ, або посилання на файл.
 typedef struct
 {
-  char name[256];    // file name carried by the OLE Package (label, else path)
-  char source[192];  // where it was found: embedding part, "ole", "rtf"
-  char path[256];    // the source path stored in the package (what a link package starts on double click)
-  uint32_t size;     // bytes of the embedded file; 0 - no file inside (a package that links to path)
+  char name[256];    // ім'я файлу, яке несе OLE Package (label, інакше шлях)
+  char source[192];  // де знайдено: частина embedding, "ole", "rtf"
+  char path[256];    // шлях джерела, збережений у пакеті (його запускає пакет-посилання подвійним кліком)
+  uint32_t size;     // байти вкладеного файлу; 0 — файлу всередині немає (пакет посилається на path)
 } docscan_package_t;
 
-// A decompressed / decoded piece of the document for the second scan with the
-// vendor rules (raw scans cannot see inside ZIP parts or RTF hex).
+// Розпакований / декодований шматок документа для другого сканування правилами вендорів
+// (сирі сканування не бачать усередині частин ZIP чи hex-даних RTF).
 typedef struct
 {
-  char name[256];  // e.g. "word/document.xml", "word/embeddings/oleObject1.bin!invoice.vbs"
-  uint8_t* data;   // malloc'd copy (docscan.c frees it)
-  size_t len;
+  char name[256];  // напр. "word/document.xml", "word/embeddings/oleObject1.bin!invoice.vbs"
+  uint8_t* data;   // копія, виділена malloc (звільняє docscan.c)
+  size_t len;      // довжина data у байтах
 } docscan_part_t;
 
-// All detection results for one document.
-// docscan.c maps these fields onto the module's YARA-visible fields.
-// Large (~250 KB): always heap-allocate it.
+// Усі результати перевірки одного документа.
+// docscan.c переносить ці поля у видимі для YARA змінні модуля.
+// Велика (~250 КБ): завжди виділяти в купі. Порядок і типи полів не змінювати без потреби:
+// структуру заповнюють усі інспектори. Нулі (calloc) = "нічого не знайдено".
 typedef struct
 {
-  docscan_type_t type;
+  docscan_type_t type;  // тип файлу за magic-байтами (magic.h)
 
-  // --- raw facts for policy rules ---
-  docscan_rel_t external_rels[DOCSCAN_MAX_RELS];  // TargetMode="External" only
-  int n_external_rels;
-  int external_rels_truncated;
+  // --- сирі факти для правил політики ---
+  docscan_rel_t external_rels[DOCSCAN_MAX_RELS];  // лише TargetMode="External"
+  int n_external_rels;                             // скільки заповнено
+  int external_rels_truncated;                     // 1 — було більше, ніж DOCSCAN_MAX_RELS
 
-  docscan_entry_t entries[DOCSCAN_MAX_ENTRIES];   // every ZIP part
-  int n_entries;
-  int entries_truncated;
+  docscan_entry_t entries[DOCSCAN_MAX_ENTRIES];   // кожна частина ZIP
+  int n_entries;                                  // скільки заповнено
+  int entries_truncated;                          // 1 — було більше, ніж DOCSCAN_MAX_ENTRIES
 
   docscan_embedded_t embedded[DOCSCAN_MAX_EMBEDDED];  // embeddings/oleObject*.bin
-  int n_embedded;
+  int n_embedded;                                     // скільки заповнено
 
-  char dde[DOCSCAN_MAX_DDE][512];  // every DDE / DDEAUTO field instruction
-  int n_dde;
+  char dde[DOCSCAN_MAX_DDE][512];  // кожна інструкція поля DDE / DDEAUTO
+  int n_dde;                       // скільки заповнено
 
-  // --- embedded objects (OOXML embeddings, legacy OLE, RTF \objdata) ---
-  docscan_package_t packages[DOCSCAN_MAX_PACKAGES];  // OLE Package (Ole10Native) payloads
-  int n_packages;
-  int equation_objects;     // Equation Editor 3.0 objects ("Equation Native" / Equation.3)
-  char activex[DOCSCAN_MAX_ACTIVEX][64];  // ActiveX controls: CLSID ("{...}") or "ocx"
-  int n_activex;
-  char altchunks[DOCSCAN_MAX_ALTCHUNK][256];  // altChunk (aFChunk) relationship targets
-  int n_altchunks;
-  int xlm_macrosheets;      // Excel 4.0 (XLM) macro sheets
-  char* xlm_text;           // .xls macro sheets decoded: "name: Auto_Open", "sheet: X (hidden)", "R1C1: =EXEC(..)"
-  size_t xlm_len;           //   (malloc'd; the module sets the field "xlm_formulas" and frees it)
-  int encrypted;            // password-encrypted Office document: the content (macros, links,
-                            // objects) cannot be inspected (OOXML EncryptedPackage, .doc fEncrypted,
+  // --- вбудовані об'єкти (вкладення OOXML, старий OLE, RTF \objdata) ---
+  docscan_package_t packages[DOCSCAN_MAX_PACKAGES];  // вміст OLE Package (Ole10Native)
+  int n_packages;                                    // скільки заповнено
+  int equation_objects;     // об'єкти Equation Editor 3.0 ("Equation Native" / Equation.3)
+  char activex[DOCSCAN_MAX_ACTIVEX][64];  // елементи ActiveX: CLSID ("{...}") або "ocx"
+  int n_activex;                          // скільки заповнено
+  char altchunks[DOCSCAN_MAX_ALTCHUNK][256];  // цілі зв'язків altChunk (aFChunk)
+  int n_altchunks;                            // скільки заповнено
+  int xlm_macrosheets;      // аркуші макросів Excel 4.0 (XLM)
+  char* xlm_text;           // аркуші макросів .xls, декодовані: "name: Auto_Open", "sheet: X (hidden)", "R1C1: =EXEC(..)"
+  size_t xlm_len;           //   (malloc; модуль записує поле "xlm_formulas" і звільняє його)
+  int encrypted;            // документ Office зашифрований паролем: вміст (макроси, зв'язки,
+                            // об'єкти) не перевірити (OOXML EncryptedPackage, .doc fEncrypted,
                             // .xls FILEPASS, .ppt EncryptedSummary)                   (fact)
-  int decrypted;            // encrypted, but opened with Excel's default password "VelvetSweatshop" (an .xls
-                            // RC4 workbook, an OOXML Agile package): the content is inspected as usual  (fact)
+  int decrypted;            // зашифрований, але відкритий стандартним паролем Excel "VelvetSweatshop" (книга .xls
+                            // з RC4, пакет OOXML Agile): вміст перевіряється як звичайно  (fact)
 
-  // --- archive: plain ZIP (not Office / OpenDocument), RAR, 7z, ISO image; archives inside are opened too ---
-  int is_archive;           // the file is a plain ZIP archive                         (fact)
-  int archive_depth;        // 0 — the file itself; 1 — inspecting a document inside an archive
-  docscan_archive_entry_t archive_entries[DOCSCAN_MAX_ARCHIVE];
-  int n_archive_entries;
-  int archive_truncated;    // more entries than DOCSCAN_MAX_ARCHIVE
-  int archive_encrypted;    // number of password-protected entries
-  int zip_unreadable;       // a ZIP ("PK") that could not be opened: content not inspected  (fact)
-  uint64_t archive_work;    // RAR / 7z: decompression work so far (internal, see DOCSCAN_ARCHIVE_WORK)
-  char archive_docs[DOCSCAN_MAX_ARCHIVE_DOCS][256];  // documents inside that were inspected
-  int n_archive_docs;
+  // --- архів: звичайний ZIP (не Office / OpenDocument), RAR, 7z, образ ISO; вкладені архіви теж відкриваються ---
+  int is_archive;           // файл — звичайний архів ZIP                              (fact)
+  int archive_depth;        // 0 — сам файл; 1 — перевіряється документ усередині архіву
+  docscan_archive_entry_t archive_entries[DOCSCAN_MAX_ARCHIVE];  // записи архіву
+  int n_archive_entries;    // скільки заповнено
+  int archive_truncated;    // записів більше, ніж DOCSCAN_MAX_ARCHIVE
+  int archive_encrypted;    // кількість записів, захищених паролем
+  int zip_unreadable;       // ZIP ("PK"), який не вдалося відкрити: вміст не перевірено  (fact)
+  uint64_t archive_work;    // RAR / 7z: обсяг розпакування досі (внутрішнє, див. DOCSCAN_ARCHIVE_WORK)
+  char archive_docs[DOCSCAN_MAX_ARCHIVE_DOCS][256];  // документи всередині, які перевірено
+  int n_archive_docs;       // скільки заповнено
 
-  // --- parts for the second scan (see docscan_part_t) ---
-  docscan_part_t parts[DOCSCAN_MAX_PARTS];
-  int n_parts;
-  size_t parts_bytes;
-  int parts_truncated;      // more parts / bytes existed than the caps allow
+  // --- частини для другого сканування (див. docscan_part_t) ---
+  docscan_part_t parts[DOCSCAN_MAX_PARTS];  // частини (дані — malloc, звільняє docscan.c)
+  int n_parts;              // скільки заповнено
+  size_t parts_bytes;       // сума len усіх частин (проти DOCSCAN_PARTS_BUDGET)
+  int parts_truncated;      // частин / байтів було більше, ніж дозволяють межі
 
   // --- RTF ---
-  int rtf_objupdate;        // \objupdate — auto-updating OLE object     (HIGH)
+  int rtf_objupdate;        // \objupdate — OLE-об'єкт оновлюється сам     (HIGH)
   int rtf_embedded_object;  // \objdata/\objlink/\objhtml                (context)
 
   // --- PDF ---
-  int pdf_launch;           // /Launch — runs external program           (HIGH)
-  int pdf_js_auto;          // JS present + dangerous API                (HIGH)
-  int pdf_js;               // JS present, not obviously dangerous       (MEDIUM)
-  int pdf_openaction;       // auto-action without JS                    (MEDIUM)
-  int pdf_embedded;         // /EmbeddedFile                            (MEDIUM)
+  int pdf_launch;           // /Launch — запуск зовнішньої програми       (HIGH)
+  int pdf_js_auto;          // є JS + небезпечний API                     (HIGH)
+  int pdf_js;               // є JS, явно не небезпечний                  (MEDIUM)
+  int pdf_openaction;       // автодія без JS                             (MEDIUM)
+  int pdf_embedded;         // /EmbeddedFile                              (MEDIUM)
 
   // --- OOXML ---
-  int remote_template;      // external attachedTemplate -> remote URL   (HIGH)
-  int protocol_handler;     // external rel ms-msdt:/search-ms: (Follina)(HIGH)
-  int dde_auto;             // DDEAUTO in document xml                    (HIGH)
-  int embedded_lnk;         // LNK signature in embedded oleObject        (HIGH)
-  int embedded_pe;          // MZ..PE in embedded oleObject               (HIGH)
-  int macro_present;        // vbaProject.bin / VBA stream present         (MEDIUM)
-  int macro_suspicious;     // VBA source has exec/download constructs     (HIGH)
-  int vba_procedures;       // Sub/Function/Property definitions in the VBA source (fact)
-  int vba_autoexec_names;   // an auto-run name (Workbook_Open, AutoOpen...) anywhere in
-                            // the raw VBA project: also in the p-code identifier table,
-                            // which keeps names of erased AND of deleted code     (fact)
-  int vba_pcode_nosrc;      // largest compiled p-code (bytes) in a module stream whose
-                            // source has no procedures: compiled code without source
-                            // = VBA stomping; empty sheet modules have little  (fact)
-  int external_ole;         // external oleObject relationship            (MEDIUM)
-  int external_frame;       // external frame relationship                (MEDIUM)
-  int dde_link;             // DDE + exec keyword (not AUTO)              (context)
+  int remote_template;      // зовнішній attachedTemplate -> віддалений URL   (HIGH)
+  int protocol_handler;     // зовнішній зв'язок ms-msdt:/search-ms: (Follina)(HIGH)
+  int dde_auto;             // DDEAUTO у xml документа                    (HIGH)
+  int embedded_lnk;         // сигнатура LNK у вбудованому oleObject       (HIGH)
+  int embedded_pe;          // MZ..PE у вбудованому oleObject              (HIGH)
+  int macro_present;        // є vbaProject.bin / потік VBA                (MEDIUM)
+  int macro_suspicious;     // у коді VBA є конструкції запуску / завантаження  (HIGH)
+  int vba_procedures;       // визначення Sub/Function/Property у коді VBA (fact)
+  int vba_autoexec_names;   // ім'я автозапуску (Workbook_Open, AutoOpen...) будь-де в
+                            // сирому проєкті VBA: зокрема в таблиці ідентифікаторів p-code,
+                            // де лишаються імена стертого І видаленого коду       (fact)
+  int vba_pcode_nosrc;      // найбільший скомпільований p-code (байти) у потоці модуля, у
+                            // вихідному коді якого немає процедур: скомпільований код без
+                            // вихідного = VBA stomping; у порожніх модулях аркушів його мало  (fact)
+  int external_ole;         // зовнішній зв'язок oleObject                (MEDIUM)
+  int external_frame;       // зовнішній зв'язок frame                    (MEDIUM)
+  int dde_link;             // DDE + ключове слово запуску (не AUTO)      (context)
 
   // --- LNK ---
-  int lnk_lolbin;           // target is a LOLBin (cmd/powershell/...)    (MEDIUM)
-  int lnk_url_args;         // URL in arguments                           (HIGH)
-  int lnk_obfuscated;       // obfuscated powershell args (-enc/iex/...)  (HIGH)
+  int lnk_lolbin;           // ціль — LOLBin (cmd/powershell/...)         (MEDIUM)
+  int lnk_url_args;         // URL в аргументах                           (HIGH)
+  int lnk_obfuscated;       // обфусковані аргументи powershell (-enc/iex/...)  (HIGH)
 
-  // --- evidence (fixed buffers, no malloc) ---
-  char template_url[512];   // remote-template / protocol-handler target
-  char dde_command[512];    // DDE field instruction snippet
-  char vba_evidence[512];   // suspicious VBA constructs found
-  char lnk_target[512];     // LNK target path
-  char lnk_args[512];       // LNK command-line arguments
-  char pdf_launch_target[512];  // PDF /Launch: program (/F or /Win /F) and its parameters (/P)
+  // --- докази (фіксовані буфери, без malloc; рядки обрізаються до розміру) ---
+  char template_url[512];   // ціль remote-template / protocol-handler
+  char dde_command[512];    // уривок інструкції поля DDE
+  char vba_evidence[512];   // знайдені підозрілі конструкції VBA
+  char lnk_target[512];     // шлях цілі LNK
+  char lnk_args[512];       // аргументи командного рядка LNK
+  char pdf_launch_target[512];  // PDF /Launch: програма (/F або /Win /F) і її параметри (/P)
 
-  // PDF JavaScript and embedded files are decoded (streams inflated, object streams opened) and handed
-  // over as parts "pdf:js[N]" / "pdf:embedded[N]!name": the policy reads the decoded JS, the vendor rules
-  // scan both, the objects report (cli --docscan-objects) shows them.
-  int pdf_js_scripts;       // JavaScript pieces decoded                                  (fact)
-  int pdf_embedded_files;   // embedded files decoded                                     (fact)
-  char pdf_uris[2048];      // /URI links, one per line (objects report only)
-  int pdf_encrypted;        // 1 - encrypted, opened with the empty user password; 2 - needs a password (fact)
+  // JavaScript і вкладені файли PDF декодуються (потоки розпаковуються, потоки об'єктів відкриваються)
+  // і передаються як частини "pdf:js[N]" / "pdf:embedded[N]!name": політика читає декодований JS, правила
+  // вендорів сканують обидва, звіт про об'єкти (cli --docscan-objects) їх показує.
+  int pdf_js_scripts;       // декодовані фрагменти JavaScript                            (fact)
+  int pdf_embedded_files;   // декодовані вкладені файли                                  (fact)
+  char pdf_uris[2048];      // посилання /URI, по одному на рядок (лише для звіту про об'єкти)
+  int pdf_encrypted;        // 1 — зашифрований, відкрито порожнім паролем користувача; 2 — потрібен пароль (fact)
 
-  // --- OneNote: files embedded in a section (FileDataStoreObject) -> parts "one:file[N]!<kind>" ---
-  int onenote_files;        // embedded files                                             (fact)
-  int onenote_executable;   // of them: program (MZ), shortcut, HTML/HTA or script text      (fact)
-  char onenote_names[512];  // file names found in the section (UTF-16 strings), "a.hta; b.png"
+  // --- OneNote: файли, вкладені в розділ (FileDataStoreObject) -> частини "one:file[N]!<kind>" ---
+  int onenote_files;        // вкладені файли                                             (fact)
+  int onenote_executable;   // з них: програма (MZ), ярлик, HTML/HTA або текст скрипта      (fact)
+  char onenote_names[512];  // імена файлів, знайдені в розділі (рядки UTF-16), "a.hta; b.png"
 
-  // Full decompressed VBA source (malloc'd; the module sets the field and frees
-  // it). Exposed so the orchestrator can rescan it with vendor YARA rules.
+  // Увесь розпакований вихідний код VBA (malloc; модуль записує поле і звільняє його).
+  // Відкритий назовні, щоб оркестратор міг повторно просканувати його правилами вендорів YARA.
   char* vba_code;
-  size_t vba_code_len;
+  size_t vba_code_len;      // довжина vba_code у байтах
 } docscan_result_t;
 
-// Each inspector reads the raw bytes and sets the relevant fields in *r.
+// Кожен інспектор читає сирі байти (data, size) і заповнює відповідні поля *r.
 void docscan_inspect_rtf(const uint8_t* data, size_t size, docscan_result_t* r);
 void docscan_inspect_pdf(const uint8_t* data, size_t size, docscan_result_t* r);
-void docscan_inspect_ooxml(const uint8_t* data, size_t size, docscan_result_t* r);
+void docscan_inspect_ooxml(const uint8_t* data, size_t size, docscan_result_t* r);  // і звичайний ZIP-архів
 void docscan_inspect_ole(const uint8_t* data, size_t size, docscan_result_t* r);
 void docscan_inspect_lnk(const uint8_t* data, size_t size, docscan_result_t* r);
 void docscan_inspect_onenote(const uint8_t* data, size_t size, docscan_result_t* r);
-void docscan_inspect_iso(const uint8_t* data, size_t size, docscan_result_t* r);  // in inspect_ooxml.c
+void docscan_inspect_iso(const uint8_t* data, size_t size, docscan_result_t* r);  // у inspect_ooxml.c
 void docscan_inspect_rar7z(const uint8_t* data, size_t size, docscan_result_t* r);  // RAR 4 / 5, 7z
 
-// Archives (inspect_ooxml.c): every entry is listed (archive_entries), documents are inspected, other files
-// go to the second scan as parts "archive:<path>", archives inside are opened down to DOCSCAN_ARCHIVE_LEVELS.
-int docscan_archive_doc_name(const char* name);  // the name has a document extension
+// Архіви (inspect_ooxml.c): кожен запис потрапляє в список (archive_entries), документи перевіряються,
+// інші файли йдуть на друге сканування як частини "archive:<path>", вкладені архіви відкриваються до
+// глибини DOCSCAN_ARCHIVE_LEVELS.
+int docscan_archive_doc_name(const char* name);  // 1 — ім'я має розширення документа
+// Додає запис name (розмір size, enc — 1, якщо захищений паролем) в archive_entries.
 void docscan_archive_list(docscan_result_t* r, const char* name, uint64_t size, int enc);
+// Перевіряє документ name (d, n байтів) усередині архіву і зливає його факти в r.
 void docscan_archive_document(docscan_result_t* r, const char* name, const uint8_t* d, size_t n);
+// Інший файл path усередині архіву: вкладений архів (рівень level) відкривається, решта стає частиною;
+// *budget — скільки байтів ще можна розпакувати зі спільного бюджету архіву (зменшується).
 void docscan_archive_other(docscan_result_t* r, const char* path, const uint8_t* d, size_t n, int level,
                            size_t* budget);
-// inspect_rar7z.c: a RAR / 7z (top level or inside another archive; names get the prefix "outer.zip/")
+// inspect_rar7z.c: RAR / 7z (верхнього рівня або всередині іншого архіву; імена отримують префікс "outer.zip/")
 void docscan_rar7z_open(docscan_result_t* r, const char* prefix, const uint8_t* d, size_t n, int level,
                         size_t* budget);
 
-// oleobj.c: facts from a CFB (an embedded oleObject*.bin or a whole legacy
-// Office file): OLE Package payloads, Equation Editor objects, ActiveX
-// controls, XLM macro sheets in a BIFF8 workbook.
+// oleobj.c: факти з CFB (вбудованого oleObject*.bin або цілого старого файлу Office):
+// вміст OLE Package, об'єкти Equation Editor, елементи ActiveX, аркуші макросів XLM
+// у книзі BIFF8. source — звідки дані (ім'я частини або "ole"): іде в packages[].source
+// і в імена частин для другого сканування ("source!stream").
 void docscan_scan_ole_objects(
     const uint8_t* data,
     size_t size,
     const char* source,
     docscan_result_t* r);
 
-// Copy a piece of the document into r->parts (capped; empty data ignored).
+// Копіює шматок документа в r->parts (з урахуванням меж; порожні дані ігноруються).
 void docscan_add_part(docscan_result_t* r, const char* name, const uint8_t* d, size_t n);
 
-// Add a DDE field instruction to r->dde[] (trimmed, deduplicated; the first one is also r->dde_command).
+// Додає інструкцію поля DDE в r->dde[] (обрізана, без повторів; перша також стає r->dde_command).
 void docscan_add_dde(docscan_result_t* r, const char* s);
 
-// A field instruction of a legacy document: DDEAUTO / "DDE " -> dde[], dde_auto / dde_link (inspect_ooxml.c).
+// Інструкція поля старого документа: DDEAUTO / "DDE " -> dde[], dde_auto / dde_link (inspect_ooxml.c).
 void docscan_dde_instruction(docscan_result_t* r, const char* raw);
 
-// Record an ActiveX control id (CLSID "{...}" or "ocx"), deduplicated.
+// Записує ідентифікатор елемента ActiveX (CLSID "{...}" або "ocx"), без повторів.
 void docscan_add_activex(docscan_result_t* r, const char* id);
 
-// Parse an OLE Package native stream (Ole10Native layout:
-// [size u32] flags u16, label\0, path\0, ...) and record its file name.
+// Розбирає нативний потік OLE Package (розмітка Ole10Native:
+// [size u32] flags u16, label\0, path\0, ...) і записує ім'я файлу.
+// has_size_prefix — 1, якщо потік починається з u32-розміру; source — як у docscan_scan_ole_objects.
 void docscan_record_package(
     const uint8_t* d,
     size_t n,

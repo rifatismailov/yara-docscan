@@ -1,13 +1,16 @@
-/* DocScan: encrypted storage (AES-256-GCM, a key built into DocScan).
+/* DocScan: зашифроване сховище (AES-256-GCM, ключ вбудований у DocScan).
 
-   What it is for: the rules package (the .yar files), the compiled rules (rules.yarc), the quarantine
-   (*.docscan-bak) and the stored macro code / objects reports hold signatures and malicious content in clear
-   text, and an antivirus on the PC flags them. Stored encrypted, only DocScan reads them (in memory). It is NOT
-   secrecy (the vendor rules are public, the key is in the binaries) and NOT integrity of the rules package
-   (that is the ed25519 signature of the package).
+   Навіщо: пакет правил (файли .yar), скомпільовані правила (rules.yarc), карантин
+   (*.docscan-bak), збережений код макросів і звіти про об'єкти містять сигнатури й шкідливий вміст
+   відкритим текстом, і антивірус на ПК їх позначає. У зашифрованому вигляді їх читає лише DocScan
+   (у пам'яті). Це НЕ секретність (правила вендорів публічні, ключ — у бінарниках) і НЕ цілісність
+   пакета правил (за неї відповідає підпис ed25519 пакета).
 
-   Format of an encrypted file: "DSENC\x01\r\n" (8 bytes) | nonce (12) | ciphertext | GCM tag (16); the magic is
-   the additional authenticated data. The same format and key: services/pkg/dsenc (Go). */
+   Формат зашифрованого файлу: "DSENC\x01\r\n" (8 байтів) | nonce (12) | шифротекст | тег GCM (16);
+   magic — це додаткові автентифіковані дані (AAD). Той самий формат і ключ: services/pkg/dsenc (Go).
+
+   Реалізація: libyara/modules/docscan/dsenc.c. Без OpenSSL (збірка без HAVE_LIBCRYPTO)
+   seal / open завжди повертають -1. */
 
 #ifndef YR_DOCSCAN_ENC_H
 #define YR_DOCSCAN_ENC_H
@@ -17,29 +20,32 @@
 
 #include <yara/utils.h>
 
-#define DOCSCAN_ENC_MAGIC     "DSENC\x01\r\n"
-#define DOCSCAN_ENC_MAGIC_LEN 8
-#define DOCSCAN_ENC_OVERHEAD  (8 + 12 + 16)
+#define DOCSCAN_ENC_MAGIC     "DSENC\x01\r\n"  // підпис формату на початку файлу
+#define DOCSCAN_ENC_MAGIC_LEN 8                 // довжина magic без завершального NUL
+#define DOCSCAN_ENC_OVERHEAD  (8 + 12 + 16)     // magic + nonce + тег: на скільки зашифрований файл більший
 
-// 1 - the buffer starts with the magic of an encrypted file
+// 1 — буфер починається з magic зашифрованого файлу (решта не перевіряється)
 YR_API int docscan_enc_is(const void* data, size_t len);
 
-// Encrypt: *out (malloc, free with docscan_enc_free) = magic | nonce | ciphertext | tag. 0 - ok.
+// Шифрування: *out (malloc, звільнити docscan_enc_free) = magic | nonce | шифротекст | тег,
+// *out_len = len + DOCSCAN_ENC_OVERHEAD. 0 — успіх; -1 — помилка (*out = NULL).
 YR_API int docscan_enc_seal(const void* in, size_t len, uint8_t** out, size_t* out_len);
 
-// Decrypt an encrypted buffer: *out (malloc, one extra NUL byte after *out_len, free with docscan_enc_free).
-// 0 - ok; -1 - not encrypted, damaged, another key, or no crypto in this build.
+// Розшифрування буфера: *out (malloc, один додатковий байт NUL після *out_len, звільнити docscan_enc_free).
+// 0 — успіх; -1 — не зашифрований, пошкоджений, інший ключ або в цій збірці немає криптографії.
 YR_API int docscan_enc_open(const void* in, size_t len, uint8_t** out, size_t* out_len);
 
+// Звільняє буфер, виданий функціями цього файлу.
 YR_API void docscan_enc_free(void* p);
 
-// The store mode of this process (yara --docscan-encrypt-store): what DocScan writes for itself (backups,
-// quarantine, extracted macro code, objects reports) is written encrypted.
+// Режим сховища цього процесу (yara --docscan-encrypt-store): те, що DocScan пише для себе (резервні копії,
+// карантин, видобутий код макросів, звіти про об'єкти), пишеться зашифрованим.
+// set_store — увімкнути (on != 0) / вимкнути; store — поточне значення.
 YR_API void docscan_enc_set_store(int on);
 YR_API int docscan_enc_store(void);
 
-// For a writer: with the store mode on - the sealed copy of data (*tofree to free with docscan_enc_free);
-// off (or sealing failed: -1) - data itself, *tofree = NULL.
+// Для коду, що пише файл: при ввімкненому режимі сховища — зашифрована копія data (*tofree звільнити
+// docscan_enc_free); при вимкненому (або якщо шифрування не вдалося: -1) — сама data, *tofree = NULL.
 YR_API int docscan_enc_store_buf(
     const void* data,
     size_t len,
@@ -47,4 +53,4 @@ YR_API int docscan_enc_store_buf(
     size_t* out_len,
     void** tofree);
 
-#endif
+#endif  // YR_DOCSCAN_ENC_H

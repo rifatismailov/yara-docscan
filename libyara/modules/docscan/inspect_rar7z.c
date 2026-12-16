@@ -1,19 +1,22 @@
-/* DocScan: RAR (1.5-4.x and 5) and 7z archives - through the vendored libarchive (vendor/libarchive, read-only,
-   from memory; 7z LZMA / LZMA2 / BCJ through vendor/xz, Deflate through miniz).
+/* DocScan: архіви RAR (1.5-4.x і 5) та 7z — через вбудовану libarchive (vendor/libarchive, лише читання,
+   з пам'яті; 7z LZMA / LZMA2 / BCJ через vendor/xz, Deflate через miniz).
 
-   The same as a plain ZIP (inspect_ooxml.c): every file is listed (archive_entries, "outer.rar/inner/a.lnk"),
-   documents are inspected first, then the other files go to the second scan ("archive:<path>"), a ZIP / RAR /
-   7z inside is opened down to DOCSCAN_ARCHIVE_LEVELS - within the same budget (DOCSCAN_ARCHIVE_BUDGET bytes,
-   DOCSCAN_ZIP_MAX_ENTRY per file).
+   Так само, як для звичайного ZIP (inspect_ooxml.c): кожен файл потрапляє в список (archive_entries,
+   "outer.rar/inner/a.lnk"), спершу перевіряються документи, потім інші файли йдуть на другий прохід
+   ("archive:<path>"), ZIP / RAR / 7z усередині відкривається до глибини DOCSCAN_ARCHIVE_LEVELS — у межах того
+   самого бюджету (DOCSCAN_ARCHIVE_BUDGET байт, DOCSCAN_ZIP_MAX_ENTRY на файл).
 
-   libarchive reads an archive only in order, so a pass that wants the documents first and the rest after is
-   two passes over the memory. Decompression work is bounded on top of the bytes taken (DOCSCAN_ARCHIVE_WORK,
-   shared by everything opened from one file): in a solid archive a file can be reached only by decompressing
-   all that comes before it - a solid RAR even when it is just listed. A small bomb (gigabytes of zeros in a
-   few kilobytes) stops the reading, not the scan.
+   libarchive читає архів лише по порядку, тож щоб узяти спершу документи, а потім решту, робимо два проходи
+   по пам'яті. Окрім узятих байтів обмежено й роботу з розпакування (DOCSCAN_ARCHIVE_WORK, спільну для всього,
+   що відкрито з одного файлу): у суцільному (solid) архіві до файлу можна дістатися, лише розпакувавши все,
+   що перед ним, — у суцільному RAR навіть просто для переліку. Маленька бомба (гігабайти нулів у кількох
+   кілобайтах) зупиняє читання, а не сканування.
 
-   Not read: encrypted files (names listed, archive_encrypted counted; encrypted headers: no names at all,
-   archive_encrypted = 1), 7z BZip2 / Deflate64 / ZSTD, RAR multi-volume sets after the first volume. */
+   Не читається: зашифровані файли (імена в списку, лічильник archive_encrypted; зашифровані заголовки: імен
+   немає взагалі, archive_encrypted = 1), 7z BZip2 / Deflate64 / ZSTD, томи багатотомного RAR після першого.
+
+   Хто викликає: docscan.c (файл .rar / .7z — docscan_inspect_rar7z) та inspect_ooxml.c (архів у архіві —
+   docscan_rar7z_open). */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,9 +36,21 @@
 #include "vendor/libarchive/archive.h"
 #include "vendor/libarchive/archive_entry.h"
 
-// A solid archive: a file is reached only through all that is before it. RAR main header flags (RAR 4: 0x0008
-// in the MAIN_HEAD flags; RAR 5: 0x0004 in the archive flags of the main archive header). 7z: listing is free
-// (the headers are at the end); reading after skipped files costs them - counted the same way.
+// Заголовки RAR, потрібні лише для визначення "суцільний чи ні".
+#define RAR4_HEAD_MAIN     0x73  // HEAD_TYPE головного заголовка архіву (MAIN_HEAD)
+#define RAR4_MAIN_SOLID    0x08  // MHD_SOLID у HEAD_FLAGS головного заголовка
+#define RAR5_HEAD_MAIN     1     // тип заголовка "main archive header"
+#define RAR5_HFL_EXTRA     1     // у заголовку є поле розміру extra area
+#define RAR5_HFL_DATA      2     // у заголовку є поле розміру data area
+#define RAR5_ARC_SOLID     4     // прапорець "solid" в archive flags головного заголовка
+
+// Суцільний (solid) архів: до файлу можна дістатися лише через усе, що перед ним. Прапорці головного заголовка
+// RAR (RAR 4: 0x0008 у прапорцях MAIN_HEAD; RAR 5: 0x0004 в archive flags головного заголовка архіву). 7z:
+// перелік безкоштовний (заголовки в кінці); читання після пропущених файлів коштує їхнього розпакування —
+// рахується так само.
+
+// vint RAR 5: по 7 біт у байті, від молодших; старший біт 1 — є ще байт. Читає з d[*p] і зсуває *p.
+// Обрізане число (кінець буфера або більше 10 байт) -> 0.
 static uint64_t rar5_vint(const uint8_t* d, size_t n, size_t* p)
 {
   uint64_t v = 0;
@@ -49,26 +64,36 @@ static uint64_t rar5_vint(const uint8_t* d, size_t n, size_t* p)
   return 0;
 }
 
+// 1, якщо RAR суцільний (або це не вдалося визначити — тоді гірший випадок), 0 — якщо ні.
+// d[6] — останній байт сигнатури: 0x00 у RAR 4 ("Rar!\x1A\x07\x00"), 0x01 у RAR 5 ("Rar!\x1A\x07\x01\x00").
 static int rar_solid(const uint8_t* d, size_t n)
 {
-  if (n >= 12 && d[6] == 0)  // RAR 4: sig(7) HEAD_CRC(2) HEAD_TYPE(1) = 0x73 HEAD_FLAGS(2)
-    return d[9] != 0x73 || (d[10] & 0x08) != 0;
-  if (n >= 16 && d[6] == 1)  // RAR 5: sig(8) CRC32(4) size type flags [extra] [data] archive-flags
+  if (
+    n >= 12
+    && d[6] == 0
+  )  // RAR 4: sig(7) HEAD_CRC(2) HEAD_TYPE(1) = 0x73 HEAD_FLAGS(2)
+    return d[9] != RAR4_HEAD_MAIN || (d[10] & RAR4_MAIN_SOLID) != 0;
+  if (
+    n >= 16
+    && d[6] == 1
+  )  // RAR 5: sig(8) CRC32(4) size type flags [extra] [data] archive-flags
   {
     size_t p = 12;
-    rar5_vint(d, n, &p);
+    rar5_vint(d, n, &p);  // розмір заголовка — не потрібен
     uint64_t type = rar5_vint(d, n, &p), flags = rar5_vint(d, n, &p);
-    if (type != 1)
+    if (type != RAR5_HEAD_MAIN)
       return 1;
-    if (flags & 1)
+    if (flags & RAR5_HFL_EXTRA)
       rar5_vint(d, n, &p);
-    if (flags & 2)
+    if (flags & RAR5_HFL_DATA)
       rar5_vint(d, n, &p);
-    return p >= n || (rar5_vint(d, n, &p) & 4) != 0;
+    return p >= n || (rar5_vint(d, n, &p) & RAR5_ARC_SOLID) != 0;
   }
-  return 1;  // unknown: assume the worst
+  return 1;  // невідомо: припускаємо гірше
 }
 
+// Новий читач libarchive (RAR, RAR 5, 7z) над буфером d[0..n); NULL — не вдалося відкрити.
+// Звільняє викликач через archive_read_free.
 static struct archive* ar_open(const uint8_t* d, size_t n)
 {
   struct archive* a = archive_read_new();
@@ -85,7 +110,8 @@ static struct archive* ar_open(const uint8_t* d, size_t n)
   return a;
 }
 
-// up to `want` bytes of the current file; NULL on a read error (damaged, unsupported method)
+// до `want` байт поточного файлу (malloc, *got — скільки прочитано); NULL у разі помилки читання (пошкоджено,
+// метод не підтримується) або браку пам'яті
 static uint8_t* ar_read(struct archive* a, size_t want, size_t* got)
 {
   uint8_t* b = (uint8_t*) malloc(want);
@@ -108,8 +134,10 @@ static uint8_t* ar_read(struct archive* a, size_t want, size_t* got)
   return b;
 }
 
-// One pass. pass 0: every file listed + the documents inspected; pass 1: the other files. Returns 1 when pass 0
-// saw other files (a second pass is worth it).
+// Один прохід. pass 0: кожен файл у список + перевірка документів; pass 1: інші файли. Повертає 1, коли прохід 0
+// бачив інші файли (другий прохід має сенс).
+// prefix — шлях архіву для імен ("outer.rar/"), level — глибина вкладення, *budget — спільний залишок байтів,
+// solid — архів суцільний (розпаковка пропущених файлів теж рахується в r->archive_work).
 static int ar_pass(docscan_result_t* r, const uint8_t* d, size_t n, const char* prefix, int level, size_t* budget,
                    int pass, int solid)
 {
@@ -118,28 +146,48 @@ static int ar_pass(docscan_result_t* r, const uint8_t* d, size_t n, const char* 
     return 0;
   struct archive_entry* e;
   int rc, others = 0, entries = 0;
-  uint64_t pending = 0;  // sizes of the files passed by since the last read (decompressed anyway when solid)
-  while ((rc = archive_read_next_header(a, &e)) == ARCHIVE_OK || rc == ARCHIVE_WARN)
+  uint64_t pending = 0;  // розміри файлів, пропущених з останнього читання (у суцільному архіві розпаковуються однаково)
+  while (
+    (rc = archive_read_next_header(a, &e)) == ARCHIVE_OK
+    || rc == ARCHIVE_WARN
+  )
   {
     entries++;
     const char* nm = archive_entry_pathname_utf8(e);
     if (nm == NULL)
       nm = archive_entry_pathname(e);
-    if (nm == NULL || nm[0] == '\0')
+    if (
+      nm == NULL
+      || nm[0] == '\0'
+    )
       nm = "?";
     char path[300];
     snprintf(path, sizeof(path), "%s%s", prefix, nm);
     int dir = archive_entry_filetype(e) == AE_IFDIR;
     int enc = archive_entry_is_data_encrypted(e) != 0;
     int64_t sz = archive_entry_size_is_set(e) ? archive_entry_size(e) : -1;
-    if (pass == 0 && !dir)
+    if (
+      pass == 0
+      && !dir
+    )
       docscan_archive_list(r, path, sz > 0 ? (uint64_t) sz : 0, enc);
-    if (dir || enc || sz <= 0)
+    if (
+      dir
+      || enc
+      || sz <= 0
+    )
       continue;
 
     int is_doc = docscan_archive_doc_name(nm);
-    if (pass == 0 && !is_doc)
+    if (
+      pass == 0
+      && !is_doc
+    )
       others = 1;
+    // Брати файл, якщо: він належить цьому проходу (документ — у проході 0, решта — у проході 1); є бюджет і
+    // файл у нього вміщається; файл не більший за DOCSCAN_ZIP_MAX_ENTRY; робота з розпакування (разом із
+    // пропущеним перед ним) не перевищить DOCSCAN_ARCHIVE_WORK; і не вичерпано ліміт проходу — обсяг частин
+    // для другого проходу (pass 1) або кількість документів з архівів (pass 0).
     int take = is_doc == (pass == 0) && *budget > 0 && (uint64_t) sz <= DOCSCAN_ZIP_MAX_ENTRY &&
                (uint64_t) sz <= *budget && r->archive_work + pending + (uint64_t) sz <= DOCSCAN_ARCHIVE_WORK &&
                (pass == 1 ? r->parts_bytes < DOCSCAN_PARTS_BUDGET : r->n_archive_docs < DOCSCAN_MAX_ARCHIVE_DOCS);
@@ -152,7 +200,10 @@ static int ar_pass(docscan_result_t* r, const uint8_t* d, size_t n, const char* 
       if (b != NULL)
       {
         *budget -= got < *budget ? got : *budget;
-        if (got > 0 && pass == 0)
+        if (
+          got > 0
+          && pass == 0
+        )
           docscan_archive_document(r, path, b, got);
         else if (got > 0)
           docscan_archive_other(r, path, b, got, level, budget);
@@ -161,29 +212,40 @@ static int ar_pass(docscan_result_t* r, const uint8_t* d, size_t n, const char* 
     }
     else
       pending += (uint64_t) sz;
-    // listing a solid RAR decompresses everything passed by: stop before a bomb does it
-    if (solid && r->archive_work + pending > DOCSCAN_ARCHIVE_WORK)
+    // перелік суцільного RAR розпаковує все пропущене: зупинитися раніше, ніж це зробить бомба
+    if (
+      solid
+      && r->archive_work + pending > DOCSCAN_ARCHIVE_WORK
+    )
     {
       r->archive_truncated = 1;
       break;
     }
   }
-  if (solid)  // the listing itself decompressed what was passed by
+  if (solid)  // сам перелік розпакував усе пропущене
     r->archive_work += pending;
-  // encrypted headers (rar -hp, 7z -mhe): not even the names can be read
-  if (pass == 0 && entries == 0 && rc != ARCHIVE_EOF && archive_read_has_encrypted_entries(a) > 0)
+  // зашифровані заголовки (rar -hp, 7z -mhe): не прочитати навіть імен
+  if (
+    pass == 0
+    && entries == 0
+    && rc != ARCHIVE_EOF
+    && archive_read_has_encrypted_entries(a) > 0
+  )
     r->archive_encrypted++;
   archive_read_free(a);
   return others;
 }
 
+// Відкрити RAR / 7z з d[0..n) як частину результату r (також для вкладених архівів): prefix — шлях для імен,
+// level — глибина вкладення, *budget — спільний залишок байтів. Другий прохід — лише якщо в першому були
+// не-документи й ще лишилися бюджет, робота та місце для частин.
 void docscan_rar7z_open(docscan_result_t* r, const char* prefix, const uint8_t* d, size_t n, int level,
                         size_t* budget)
 {
   r->is_archive = 1;
-  // names: libarchive converts them to the current locale; a worker runs in the "C" locale, where a UTF-16
-  // (7z) or UTF-8 (RAR 5) name with non-ASCII letters is lost. A UTF-8 locale for this thread only. (Windows:
-  // the names are kept in UTF-16 and converted to UTF-8 directly.)
+  // імена: libarchive перетворює їх у поточну локаль; робочий потік працює в локалі "C", де ім'я UTF-16
+  // (7z) чи UTF-8 (RAR 5) з не-ASCII літерами втрачається. Тож локаль UTF-8 — лише для цього потоку. (Windows:
+  // імена зберігаються в UTF-16 і перетворюються в UTF-8 напряму.)
 #if !defined(_WIN32)
   locale_t u = newlocale(LC_CTYPE_MASK, "C.UTF-8", (locale_t) 0);
   if (u == (locale_t) 0)
@@ -191,8 +253,12 @@ void docscan_rar7z_open(docscan_result_t* r, const char* prefix, const uint8_t* 
   locale_t old = u != (locale_t) 0 ? uselocale(u) : (locale_t) 0;
 #endif
   int solid = docscan_detect_magic(d, n) == DOCSCAN_TYPE_RAR ? rar_solid(d, n) : 0;
-  if (ar_pass(r, d, n, prefix, level, budget, 0, solid) && *budget > 0 && r->archive_work < DOCSCAN_ARCHIVE_WORK &&
-      r->parts_bytes < DOCSCAN_PARTS_BUDGET)
+  if (
+    ar_pass(r, d, n, prefix, level, budget, 0, solid)
+    && *budget > 0
+    && r->archive_work < DOCSCAN_ARCHIVE_WORK
+    && r->parts_bytes < DOCSCAN_PARTS_BUDGET
+  )
     ar_pass(r, d, n, prefix, level, budget, 1, solid);
 #if !defined(_WIN32)
   if (u != (locale_t) 0)
@@ -203,6 +269,7 @@ void docscan_rar7z_open(docscan_result_t* r, const char* prefix, const uint8_t* 
 #endif
 }
 
+// Точка входу для файлу RAR / 7z верхнього рівня: свіжий бюджет і лічильник роботи, глибина 0.
 void docscan_inspect_rar7z(const uint8_t* data, size_t size, docscan_result_t* r)
 {
   size_t budget = DOCSCAN_ARCHIVE_BUDGET;

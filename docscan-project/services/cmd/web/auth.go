@@ -143,10 +143,10 @@ func newInitialPassword(p paths, listen string) (string, error) {
 	if err := writeAuth(p, &authFile{User: AdminUser, Hash: h, MustChange: true, Changed: now.Format(time.RFC3339), Expires: exp.Format(time.RFC3339)}); err != nil {
 		return "", err
 	}
-	txt := fmt.Sprintf("DocScan web interface: https://%s/\r\n"+
+	txt := fmt.Sprintf("DocScan web interface: https://%s/ (if it does not open: https://%s/)\r\n"+
 		"user:     %s\r\npassword: %s\r\n\r\nTemporary: valid until %s. DocScan asks for a new password at the first sign-in and then deletes this file.\r\n"+
 		"Expired or lost: \"C:\\Program Files\\DocScan\\web\\docscan-web.exe\" -ResetPassword (PowerShell as administrator).\r\n",
-		listen, AdminUser, pw, exp.Format("2006-01-02 15:04"))
+		WebName, listen, AdminUser, pw, exp.Format("2006-01-02 15:04"))
 	if err := writeFileAtomic(p.initialPw(), []byte(txt), 0o600); err != nil {
 		return "", err
 	}

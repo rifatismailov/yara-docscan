@@ -1,6 +1,19 @@
-/* DocScan: LNK (Windows shortcut) inspector. Parses the binary MS-SHLLINK
-   format to recover target + arguments (replaces the WScript.Shell COM used by
-   Inspect-Lnk in doc-scan.ps1), then flags LOLBin / URL-in-args / obfuscation. */
+/* DocScan: інспектор LNK (ярлик Windows). Розбирає двійковий формат [MS-SHLLINK], щоб відновити ціль
+   і аргументи (замість COM-об'єкта WScript.Shell, який використовувала Inspect-Lnk у doc-scan.ps1), а потім
+   позначає LOLBin / URL в аргументах / ознаки обфускації.
+
+   Структура файлу ([MS-SHLLINK] 2): ShellLinkHeader (76 байт) -> [LinkTargetIDList] -> [LinkInfo] ->
+   [StringData: NAME, RELATIVE_PATH, WORKING_DIR, COMMAND_LINE_ARGUMENTS, ICON_LOCATION] -> ExtraData.
+   Які необов'язкові частини присутні, визначають LinkFlags у заголовку. ExtraData не читається.
+
+   Звідки ціль: локальний шлях із LinkInfo (Unicode, якщо є, інакше ANSI) -> мережевий шлях
+   \\host\share + суфікс -> RelativePath -> шлях, складений з елементів IDList.
+
+   Хто викликає: docscan.c (файл .lnk) та inspect_ooxml.c (LNK, вбудований в OLE-об'єкт документа).
+   Результат: r->lnk_target, r->lnk_args (до 512 байт, UTF-8), r->lnk_lolbin, r->lnk_url_args, r->lnk_obfuscated.
+
+   Безпека: вхід недовірений; всі читання через rd16/rd32 (0 за межами буфера) або з явною перевіркою меж;
+   рядки обрізаються за розміром вихідного буфера й завжди закінчуються NUL. */
 
 #include "inspect.h"
 #include "search.h"
@@ -9,11 +22,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+// LinkFlags ([MS-SHLLINK] 2.1.1) — які необов'язкові структури йдуть після заголовка.
+#define LNK_HAS_IDLIST    0x01  // HasLinkTargetIDList
+#define LNK_HAS_LINKINFO  0x02  // HasLinkInfo
+#define LNK_HAS_NAME      0x04  // HasName
+#define LNK_HAS_RELPATH   0x08  // HasRelativePath
+#define LNK_HAS_WORKDIR   0x10  // HasWorkingDir
+#define LNK_HAS_ARGS      0x20  // HasArguments
+#define LNK_IS_UNICODE    0x80  // IsUnicode: рядки StringData у UTF-16LE
+
+// Little-endian u16 зі зміщення o; 0 за межами буфера.
 static uint16_t rd16(const uint8_t* d, size_t n, size_t o)
 {
   return (o + 2 <= n) ? (uint16_t) (d[o] | (d[o + 1] << 8)) : 0;
 }
 
+// Little-endian u32 зі зміщення o; 0 за межами буфера.
 static uint32_t rd32(const uint8_t* d, size_t n, size_t o)
 {
   if (o + 4 > n)
@@ -22,15 +46,24 @@ static uint32_t rd32(const uint8_t* d, size_t n, size_t o)
          ((uint32_t) d[o + 2] << 16) | ((uint32_t) d[o + 3] << 24);
 }
 
-// Portable case-insensitive full-string compare (MSVC has no strcasecmp).
+// Переносне порівняння цілих рядків без урахування регістру ASCII (у MSVC немає strcasecmp).
 static int ci_streq(const char* a, const char* b)
 {
-  while (*a && *b)
+  while (
+    *a
+    && *b
+  )
   {
     char x = *a++, y = *b++;
-    if (x >= 'A' && x <= 'Z')
+    if (
+      x >= 'A'
+      && x <= 'Z'
+    )
       x += 32;
-    if (y >= 'A' && y <= 'Z')
+    if (
+      y >= 'A'
+      && y <= 'Z'
+    )
       y += 32;
     if (x != y)
       return 0;
@@ -38,11 +71,29 @@ static int ci_streq(const char* a, const char* b)
   return *a == 0 && *b == 0;
 }
 
+// 1, якщо будь-який рядок зі списку list (закінчується NULL) є в a[0..al) без урахування регістру.
+// Перевіряє по черзі й зупиняється на першому збігу (як ланцюжок ||).
+static int contains_any_ci(const uint8_t* a, size_t al, const char* const* list)
+{
+  for (int i = 0; list[i] != NULL; i++)
+  {
+    if (docscan_contains_ci(a, al, list[i]))
+      return 1;
+  }
+  return 0;
+}
+
+// Пробільний символ аргументів: пробіл, табуляція, CR, LF.
+static int is_ws(char c)
+{
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
 static size_t put_utf8(char* out, size_t j, size_t out_sz, uint32_t cp);
 
-// Copy an ANSI NUL-terminated string at off into out. The code page is not
-// known (CP1252, CP1251...), so bytes >= 0x80 map to U+0080..U+00FF: the output
-// is always valid UTF-8 (JSON consumers reject raw ANSI bytes).
+// Скопіювати ANSI-рядок, що закінчується NUL, зі зміщення off в out. Кодова сторінка
+// невідома (CP1252, CP1251...), тож байти >= 0x80 стають U+0080..U+00FF: результат
+// завжди коректний UTF-8 (споживачі JSON відкидають сирі ANSI-байти).
 static void cpy_ansi(
     const uint8_t* d,
     size_t n,
@@ -56,7 +107,8 @@ static void cpy_ansi(
   out[j] = '\0';
 }
 
-// Append code point cp to out as UTF-8 (bounded). Returns new length.
+// Дописати кодову точку cp до out[j] як UTF-8 (1-4 байти). Якщо разом з місцем для NUL не вміщається —
+// нічого не пише. Повертає нову довжину.
 static size_t put_utf8(char* out, size_t j, size_t out_sz, uint32_t cp)
 {
   uint8_t b[4];
@@ -72,8 +124,9 @@ static size_t put_utf8(char* out, size_t j, size_t out_sz, uint32_t cp)
   return j;
 }
 
-// Decode `count` UTF-16LE units at off (or up to a NUL if count == SIZE_MAX)
-// into UTF-8, so Cyrillic paths/arguments survive. Surrogate pairs handled.
+// Декодувати `count` одиниць UTF-16LE зі зміщення off (або до NUL, якщо count == SIZE_MAX)
+// в UTF-8, щоб кириличні шляхи / аргументи збереглися. Сурогатні пари обробляються;
+// одиничний сурогат стає U+FFFD.
 static void cpy_utf16(
     const uint8_t* d,
     size_t n,
@@ -86,26 +139,41 @@ static void cpy_utf16(
   for (size_t i = 0; i < count && off + 2 * i + 1 < n; i++)
   {
     uint32_t u = rd16(d, n, off + 2 * i);
-    if (count == (size_t) -1 && u == 0)
+    if (
+      count == (size_t) -1
+      && u == 0
+    )
       break;
-    if (u >= 0xD800 && u <= 0xDBFF && i + 1 < count)
+    // старший сурогат (D800-DBFF) + молодший (DC00-DFFF) -> кодова точка U+10000..U+10FFFF
+    if (
+      u >= 0xD800
+      && u <= 0xDBFF
+      && i + 1 < count
+    )
     {
       uint32_t lo = rd16(d, n, off + 2 * (i + 1));
-      if (lo >= 0xDC00 && lo <= 0xDFFF)
+      if (
+        lo >= 0xDC00
+        && lo <= 0xDFFF
+      )
       {
         u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
         i++;
       }
     }
-    if (u >= 0xD800 && u <= 0xDFFF)
-      u = 0xFFFD;  // lone surrogate: not encodable as valid UTF-8
+    if (
+      u >= 0xD800
+      && u <= 0xDFFF
+    )
+      u = 0xFFFD;  // одиничний сурогат: не кодується як коректний UTF-8
     j = put_utf8(out, j, out_sz, u);
   }
   out[j] = '\0';
 }
 
-// Copy a StringData entry (2-byte char count + chars) at off into out
-// (UTF-16 decoded to UTF-8, ANSI copied as is). Returns bytes used.
+// Скопіювати запис StringData ([MS-SHLLINK] 2.4: CountCharacters u16 + символи) зі зміщення off в out
+// (UTF-16 декодується в UTF-8, ANSI — байти >= 0x80 як U+0080..U+00FF). out == NULL — лише пропустити запис.
+// Повертає кількість байтів, які займає запис (за заявленою довжиною, навіть якщо файл коротший).
 static size_t cpy_stringdata(
     const uint8_t* d,
     size_t n,
@@ -118,7 +186,10 @@ static size_t cpy_stringdata(
   size_t charsz = unicode ? 2 : 1;
   size_t base = off + 2;
 
-  if (out != NULL && unicode)
+  if (
+    out != NULL
+    && unicode
+  )
   {
     cpy_utf16(d, n, base, count, out, out_sz);
   }
@@ -133,8 +204,9 @@ static size_t cpy_stringdata(
   return 2 + (size_t) count * charsz;
 }
 
-// Long name inside a 0xBEEF0004 extension block (ext = start of the block).
-// Its offset depends on the block version: v9 0x2E, v8 0x2A, v7 0x26, v3 0x14.
+// Довге ім'я всередині блоку розширення 0xBEEF0004 (ext = початок блоку: u16 розмір, u16 версія,
+// u32 сигнатура). Зміщення імені залежить від версії блоку: v9 0x2E, v8 0x2A, v7 0x26, v3 0x14;
+// старіші версії — імені немає (out = "").
 static void beef0004_name(
     const uint8_t* d,
     size_t ext,
@@ -145,12 +217,15 @@ static void beef0004_name(
   out[0] = '\0';
   uint16_t ver = rd16(d, to, ext + 2);
   size_t off = ver >= 9 ? 0x2E : ver >= 8 ? 0x2A : ver >= 7 ? 0x26 : ver >= 3 ? 0x14 : 0;
-  if (off == 0 || ext + off + 2 > to)
+  if (
+    off == 0
+    || ext + off + 2 > to
+  )
     return;
   cpy_utf16(d, to, ext + off, (size_t) -1, out, out_sz);
 }
 
-// Shell-item names must be printable; anything else means we misparsed.
+// Імена елементів оболонки (shell items) мають бути друкованими й непорожніми; інакше ми розібрали щось не те.
 static int printable(const char* s)
 {
   for (const unsigned char* p = (const unsigned char*) s; *p; p++)
@@ -159,9 +234,11 @@ static int printable(const char* s)
   return s[0] != '\0';
 }
 
-// Rebuild a path from the LinkTargetIDList: volume item ("C:\") + file-entry
-// items (long name from the 0xBEEF0004 extension, else the 8.3 primary name).
-// Used when the LNK carries neither LinkInfo nor RelativePath.
+// Відновити шлях із LinkTargetIDList: елемент тому ("C:\") + елементи файлів
+// (довге ім'я з розширення 0xBEEF0004, інакше коротке ім'я 8.3).
+// Використовується, коли LNK не має ані LinkInfo, ані RelativePath.
+// Елемент ItemID: u16 розмір (разом із цим полем) + дані; перший байт даних — тип елемента.
+// Не більше 64 елементів; новий елемент тому починає шлях заново.
 static void idlist_path(
     const uint8_t* d,
     size_t start,
@@ -169,32 +246,51 @@ static void idlist_path(
     char* out,
     size_t out_sz)
 {
-  static const uint8_t ext_sig[4] = {0x04, 0x00, 0xEF, 0xBE};
+  static const uint8_t ext_sig[4] = {0x04, 0x00, 0xEF, 0xBE};  // 0xBEEF0004 little-endian
   size_t j = 0;
   out[0] = '\0';
 
   for (int items = 0; start + 2 <= end && items < 64; items++)
   {
     size_t isz = rd16(d, end, start);
-    if (isz < 3 || start + isz > end)
+    if (
+      isz < 3
+      || start + isz > end
+    )
       break;
     uint8_t type = d[start + 2];
     char name[256] = "";
 
-    if ((type & 0x70) == 0x20 && isz >= 6 && d[start + 4] == ':' &&
-        ((d[start + 3] | 0x20) >= 'a' && (d[start + 3] | 0x20) <= 'z'))  // volume: "C:\"
+    // тип 0x2X — "Мій комп'ютер" / том; ім'я тому "C:\" як ANSI з +3, друга його літера — ':'
+    if (
+      (type & 0x70) == 0x20
+      && isz >= 6
+      && d[start + 4] == ':'
+      && (
+        (d[start + 3] | 0x20) >= 'a'
+        && (d[start + 3] | 0x20) <= 'z'
+      )
+    )  // том: "C:\"
     {
       cpy_ansi(d, start + isz, start + 3, name, sizeof(name));
       j = 0;
       out[0] = '\0';
     }
-    else if ((type & 0x70) == 0x30 && isz > 14)  // file entry (dir / file)
+    // тип 0x3X — файл або каталог: розмір файлу u32 (+4), дата/час (+8), атрибути (+12), коротке ім'я з +14
+    else if (
+      (type & 0x70) == 0x30
+      && isz > 14
+    )
     {
       const uint8_t* sig = docscan_memmem(d + start + 14, isz - 14, ext_sig, 4);
-      if (sig != NULL && (size_t) (sig - d) >= start + 4)
+      if (
+        sig != NULL
+        && (size_t) (sig - d) >= start + 4
+      )
         beef0004_name(d, (size_t) (sig - d) - 4, start + isz, name, sizeof(name));
       if (!printable(name))
       {
+        // біт 0x04 у типі — коротке ім'я записане в UTF-16
         if (type & 0x04)
           cpy_utf16(d, start + isz, start + 14, (size_t) -1, name, sizeof(name));
         else
@@ -204,9 +300,14 @@ static void idlist_path(
         name[0] = '\0';
     }
 
+    // дописати ім'я до шляху, вставивши '\' між частинами (обрізається за out_sz)
     if (name[0] != '\0')
     {
-      if (j > 0 && out[j - 1] != '\\' && j + 1 < out_sz)
+      if (
+        j > 0
+        && out[j - 1] != '\\'
+        && j + 1 < out_sz
+      )
         out[j++] = '\\';
       for (const char* c = name; *c && j + 1 < out_sz; c++)
         out[j++] = *c;
@@ -218,20 +319,24 @@ static void idlist_path(
 
 void docscan_inspect_lnk(const uint8_t* d, size_t n, docscan_result_t* r)
 {
-  if (n < 76 || rd32(d, n, 0) != 0x4C)  // HeaderSize must be 0x4C
+  if (
+    n < 76
+    || rd32(d, n, 0) != 0x4C
+  )  // HeaderSize має бути 0x4C (76 байт)
     return;
 
-  uint32_t flags = rd32(d, n, 0x14);
-  int hasIDList = flags & 0x01;
-  int hasLinkInfo = flags & 0x02;
-  int hasName = flags & 0x04;
-  int hasRelPath = flags & 0x08;
-  int hasWorkDir = flags & 0x10;
-  int hasArgs = flags & 0x20;
-  int isUnicode = (flags & 0x80) ? 1 : 0;
+  uint32_t flags = rd32(d, n, 0x14);  // LinkFlags
+  int hasIDList = flags & LNK_HAS_IDLIST;
+  int hasLinkInfo = flags & LNK_HAS_LINKINFO;
+  int hasName = flags & LNK_HAS_NAME;
+  int hasRelPath = flags & LNK_HAS_RELPATH;
+  int hasWorkDir = flags & LNK_HAS_WORKDIR;
+  int hasArgs = flags & LNK_HAS_ARGS;
+  int isUnicode = (flags & LNK_IS_UNICODE) ? 1 : 0;
 
-  size_t pos = 76;
+  size_t pos = 76;  // одразу після ShellLinkHeader
 
+  // LinkTargetIDList: u16 IDListSize, потім сам список ItemID.
   size_t idStart = 0, idEnd = 0;
   if (hasIDList)
   {
@@ -242,8 +347,12 @@ void docscan_inspect_lnk(const uint8_t* d, size_t n, docscan_result_t* r)
     pos = idStart + rd16(d, n, pos);
   }
 
+  // LinkInfo ([MS-SHLLINK] 2.3): усі зміщення всередині — відносно початку LinkInfo (pos).
   char target[512] = "";
-  if (hasLinkInfo && pos + 28 <= n)
+  if (
+    hasLinkInfo
+    && pos + 28 <= n
+  )
   {
     uint32_t liSize = rd32(d, n, pos);
     uint32_t liHdr = rd32(d, n, pos + 4);     // LinkInfoHeaderSize
@@ -251,14 +360,27 @@ void docscan_inspect_lnk(const uint8_t* d, size_t n, docscan_result_t* r)
     uint32_t cnrlOff = rd32(d, n, pos + 20);  // CommonNetworkRelativeLinkOffset
     uint32_t sufOff = rd32(d, n, pos + 24);   // CommonPathSuffixOffset
 
-    // Unicode local path (header >= 0x24) keeps Cyrillic; else the ANSI one.
-    if (liHdr >= 0x24 && pos + 32 <= n && rd32(d, n, pos + 28) != 0)
+    // Локальний шлях Unicode (LocalBasePathOffsetUnicode у +28, є лише при заголовку >= 0x24) зберігає
+    // кирилицю; інакше — ANSI.
+    if (
+      liHdr >= 0x24
+      && pos + 32 <= n
+      && rd32(d, n, pos + 28) != 0
+    )
       cpy_utf16(d, n, pos + rd32(d, n, pos + 28), (size_t) -1, target, sizeof(target));
-    if (target[0] == '\0' && lbpOff != 0)
+    if (
+      target[0] == '\0'
+      && lbpOff != 0
+    )
       cpy_ansi(d, n, pos + lbpOff, target, sizeof(target));
 
-    // Target on a network share: \\host\share + CommonPathSuffix.
-    if (target[0] == '\0' && cnrlOff != 0 && pos + cnrlOff + 12 <= n)
+    // Ціль у мережевій папці: \\host\share + CommonPathSuffix.
+    // CommonNetworkRelativeLink: u32 розмір, u32 прапорці, u32 NetNameOffset (+8, відносно його початку).
+    if (
+      target[0] == '\0'
+      && cnrlOff != 0
+      && pos + cnrlOff + 12 <= n
+    )
     {
       size_t cnrl = pos + cnrlOff;
       char net[256] = "", suf[256] = "";
@@ -273,12 +395,13 @@ void docscan_inspect_lnk(const uint8_t* d, size_t n, docscan_result_t* r)
     pos += liSize;
   }
 
-  // the arguments in full: a known trick pads them with hundreds of spaces / line breaks so the command sits
-  // past what a scanner (or the shortcut's properties dialog) shows - the checks below read all of it
+  // аргументи повністю: відомий трюк доповнює їх сотнями пробілів / переносів рядка, щоб команда опинилась
+  // за межами того, що показує сканер (або вікно властивостей ярлика) - перевірки нижче читають усе
   static const size_t ARGS_MAX = 16384;
   char* args = (char*) calloc(1, ARGS_MAX);
   if (args == NULL)
     return;
+  // StringData йдуть строго в цьому порядку; непотрібні (NAME, WORKING_DIR) лише пропускаються.
   if (hasName)
     pos += cpy_stringdata(d, n, pos, isUnicode, NULL, 0);
   char relpath[512] = "";
@@ -289,30 +412,47 @@ void docscan_inspect_lnk(const uint8_t* d, size_t n, docscan_result_t* r)
   if (hasArgs)
     pos += cpy_stringdata(d, n, pos, isUnicode, args, ARGS_MAX);
 
-  // No LinkInfo path (crafted LNKs often carry only a RelativePath).
+  // Немає шляху з LinkInfo (підроблені LNK часто мають лише RelativePath).
   if (target[0] == '\0')
     snprintf(target, sizeof(target), "%s", relpath);
-  if (target[0] == '\0' && idEnd > idStart)
+  if (
+    target[0] == '\0'
+    && idEnd > idStart
+  )
     idlist_path(d, idStart, idEnd, target, sizeof(target));
 
   snprintf(r->lnk_target, sizeof(r->lnk_target), "%s", target);
-  // evidence: runs of white space collapsed, so the padded command is visible in the 512 bytes
+  // доказ: послідовності пробільних символів стиснуті до одного пробілу, щоб доповнена команда була видна
+  // в 512 байтах; пробіли на початку й у кінці відкидаються
   {
     size_t k = 0;
     for (const char* c = args; *c && k + 1 < sizeof(r->lnk_args); c++)
     {
-      int ws = *c == ' ' || *c == '\t' || *c == '\r' || *c == '\n';
-      if (!ws || (k > 0 && r->lnk_args[k - 1] != ' '))
+      int ws = is_ws(*c);
+      if (
+        !ws
+        || (
+          k > 0
+          && r->lnk_args[k - 1] != ' '
+        )
+      )
         r->lnk_args[k++] = ws ? ' ' : *c;
     }
-    while (k > 0 && r->lnk_args[k - 1] == ' ') k--;
+    while (
+      k > 0
+      && r->lnk_args[k - 1] == ' '
+    )
+      k--;
     r->lnk_args[k] = '\0';
   }
 
-  // LOLBin: the leaf name of the target path.
+  // LOLBin: кінцеве ім'я (після останнього '\' або '/') шляху цілі.
   const char* leaf = target;
   for (const char* p = target; *p; p++)
-    if (*p == '\\' || *p == '/')
+    if (
+      *p == '\\'
+      || *p == '/'
+    )
       leaf = p + 1;
 
   static const char* lolbins[] = {
@@ -329,27 +469,19 @@ void docscan_inspect_lnk(const uint8_t* d, size_t n, docscan_result_t* r)
     }
   }
 
-  // URL / UNC in arguments.
+  // URL / UNC-шлях в аргументах ("\\\\" у C-рядку — це два зворотні слеші, початок \\host).
   const uint8_t* a = (const uint8_t*) args;
   size_t al = strlen(args);
-  if (docscan_contains_ci(a, al, "http://") ||
-      docscan_contains_ci(a, al, "https://") ||
-      docscan_contains_ci(a, al, "ftp://") || docscan_contains_ci(a, al, "\\\\") ||
-      docscan_contains_ci(a, al, "www."))
+  static const char* const url_marks[] = {"http://", "https://", "ftp://", "\\\\", "www.", NULL};
+  if (contains_any_ci(a, al, url_marks))
     r->lnk_url_args = 1;
 
-  // Obfuscated / download cradle markers.
+  // Ознаки обфускації / завантажувача (download cradle).
   static const char* obf[] = {
       "-enc",          "-encodedcommand",    "frombase64string",
       "-w hidden",     "-windowstyle hidden", "iex",
       "invoke-expression", "downloadstring",  NULL};
-  for (int i = 0; obf[i] != NULL; i++)
-  {
-    if (docscan_contains_ci(a, al, obf[i]))
-    {
-      r->lnk_obfuscated = 1;
-      break;
-    }
-  }
+  if (contains_any_ci(a, al, obf))
+    r->lnk_obfuscated = 1;
   free(args);
 }

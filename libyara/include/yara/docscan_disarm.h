@@ -1,61 +1,66 @@
-/* DocScan remediation ("cure"): neutralise the attack vector in a document,
-   in place, keeping the document. Lives in the CLI path (NOT the read-only
-   scan module). Backs up the original before any change. */
+/* Лікування DocScan ("cure"): знешкодити вектор атаки в документі на місці,
+   зберігши сам документ. Живе на шляху CLI (НЕ в модулі сканування, який лише
+   читає). Перед будь-якою зміною робить резервну копію оригіналу.
+
+   Хто викликає: cli/yara.c (--docscan-disarm) і пісочниця Windows (cli/docscan_sandbox.c).
+   Реалізація: libyara/modules/docscan/disarm.c. */
 
 #ifndef YR_DOCSCAN_DISARM_H
 #define YR_DOCSCAN_DISARM_H
 
 #include <stddef.h>
 
-// What the scan found, captured so disarm knows what to remove.
+// Що знайшло сканування — зібране, щоб disarm знав, що прибирати. Значення int — 0 / 1,
+// якщо не сказано інше.
 typedef struct
 {
-  int present;           // docscan module ran on this file
-  int type;              // 1=ooxml 2=ole 3=rtf 4=pdf 5=lnk 6=zip archive 7=onenote (6, 7: quarantine only)
-  int high;              // any HIGH finding -> worth curing
+  int present;           // модуль docscan відпрацював на цьому файлі
+  int type;              // 1=ooxml 2=ole 3=rtf 4=pdf 5=lnk 6=zip-архів 7=onenote (6, 7: лише карантин)
+  int high;              // є хоч одна знахідка HIGH -> варто лікувати
 
-  // OOXML / OLE vectors
-  int macro;             // remove vbaProject.bin (+ macro rels/content-type)
-  int remote_template;   // drop external attachedTemplate relationship
-  int protocol_handler;  // drop external protocol-handler relationship
-  int dde_auto;          // break DDEAUTO in document xml
-  int embedded;          // remove embeddings/oleObject*.bin
+  // Вектори OOXML / OLE
+  int macro;             // видалити vbaProject.bin (+ зв'язки й content-type макросів)
+  int remote_template;   // прибрати зовнішній зв'язок attachedTemplate
+  int protocol_handler;  // прибрати зовнішній зв'язок на обробник протоколу
+  int dde_auto;          // зламати DDEAUTO у xml документа
+  int embedded;          // видалити embeddings/oleObject*.bin
 
   // RTF
-  int rtf_objupdate;
+  int rtf_objupdate;     // знешкодити \objupdate (автооновлення OLE-об'єкта)
 
-  // LNK (file itself is the vector)
-  int lnk_bad;
+  // LNK (вектор — сам файл)
+  int lnk_bad;           // шкідливий ярлик: резервна копія і видалення
 
-  // Any type: back the file up and delete it (used when a type cannot be
-  // cured in place, e.g. legacy OLE macros or a dangerous PDF).
+  // Будь-який тип: зробити резервну копію файлу й видалити його (коли тип не
+  // вилікувати на місці, напр. макроси старого OLE чи небезпечний PDF).
   int quarantine;
 
-  // Where backups / quarantined files go (UTF-8). NULL = "<file>.docscan-bak"
-  // next to the original.
+  // Куди йдуть резервні копії / файли з карантину (UTF-8). NULL = "<file>.docscan-bak"
+  // поруч з оригіналом.
   const char* backup_dir;
 } docscan_disarm_info;
 
-// Cure `path` (UTF-8) in place. Backs the original up first (backup_dir or
-// "<path>.docscan-bak"); if the backup fails nothing is changed.
-// Writes a short action summary into out_action. Returns 0 on success/no-op.
-// = docscan_disarm_plan() on the file's bytes + docscan_disarm_apply().
+// Лікує `path` (UTF-8) на місці. Спершу робить резервну копію оригіналу (backup_dir або
+// "<path>.docscan-bak"); якщо копія не вдалася, нічого не змінюється.
+// Пише короткий підсумок дій в out_action. Повертає 0 при успіху / коли робити нічого.
+// = docscan_disarm_plan() над байтами файлу + docscan_disarm_apply().
 int docscan_disarm(
     const char* path,
     const docscan_disarm_info* info,
     char* out_action,
     size_t out_action_sz);
 
-// The two halves of docscan_disarm, for the Windows sandbox: the PLAN parses the (hostile) document and
-// cures it in memory - it runs in the locked-down worker and touches no file; the APPLY only does file
-// operations (backup, delete, replace with the cured bytes) - it runs in the broker and parses nothing.
-#define DOCSCAN_DISARM_NONE    0  // nothing to do (detect-only, nothing changed); action says why
-#define DOCSCAN_DISARM_DELETE  1  // back up, then delete the file (quarantine, bad LNK)
-#define DOCSCAN_DISARM_REPLACE 2  // back up, then replace the file with *cured
-#define DOCSCAN_DISARM_FAILED  3  // the document could not be cured; action says why (may be empty)
+// Дві половини docscan_disarm, для пісочниці Windows: PLAN розбирає (ворожий) документ і
+// лікує його в пам'яті — працює в обмеженому процесі-виконавці (worker) і не торкається файлів; APPLY
+// лише виконує файлові операції (резервна копія, видалення, заміна вилікуваними байтами) — працює в
+// брокері й нічого не розбирає. Так розбір ворожого вмісту ніколи не має прав на запис файлів.
+#define DOCSCAN_DISARM_NONE    0  // робити нічого (лише виявлення, нічого не змінено); action пояснює чому
+#define DOCSCAN_DISARM_DELETE  1  // резервна копія, потім видалити файл (карантин, шкідливий LNK)
+#define DOCSCAN_DISARM_REPLACE 2  // резервна копія, потім замінити файл на *cured
+#define DOCSCAN_DISARM_FAILED  3  // документ не вдалося вилікувати; action пояснює чому (може бути порожнім)
 
-// Decide and cure in memory. On DOCSCAN_DISARM_REPLACE *cured / *cured_len hold the new file
-// (free with docscan_disarm_free). action: what was / will be done ("removed:vbaProject.bin", ...).
+// Вирішує і лікує в пам'яті; повертає DOCSCAN_DISARM_*. При DOCSCAN_DISARM_REPLACE *cured / *cured_len —
+// новий файл (звільнити docscan_disarm_free). action: що зроблено / буде зроблено ("removed:vbaProject.bin", ...).
 int docscan_disarm_plan(
     const unsigned char* data,
     size_t len,
@@ -65,9 +70,10 @@ int docscan_disarm_plan(
     char* action,
     size_t action_sz);
 
-// Carry out a plan on `path` (UTF-8): backup (backup_dir or "<path>.docscan-bak"), then delete or
-// replace. plan_action is the action of the plan; out_action gets the final result (the plan's action,
-// or "failed:backup" / "failed:delete" / "failed:write" / "failed:replace"). Returns 0 on success.
+// Виконує план над `path` (UTF-8): резервна копія (backup_dir або "<path>.docscan-bak"), потім видалення
+// або заміна. kind — те, що повернув docscan_disarm_plan; plan_action — action плану; out_action отримує
+// остаточний результат (action плану або "failed:backup" / "failed:delete" / "failed:write" /
+// "failed:replace"). Повертає 0 при успіху.
 int docscan_disarm_apply(
     const char* path,
     const char* backup_dir,
@@ -78,6 +84,7 @@ int docscan_disarm_apply(
     char* out_action,
     size_t out_action_sz);
 
+// Звільняє *cured, виданий docscan_disarm_plan.
 void docscan_disarm_free(unsigned char* p);
 
-#endif
+#endif  // YR_DOCSCAN_DISARM_H

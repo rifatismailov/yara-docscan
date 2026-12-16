@@ -20,6 +20,7 @@ func (p paths) certDER() string   { return filepath.Join(p.web(), "cert.cer") }
 func (p paths) keyPEM() string    { return filepath.Join(p.web(), "key.pem") }
 func (p paths) authFile() string  { return filepath.Join(p.web(), "auth.json") }
 func (p paths) initialPw() string { return filepath.Join(p.web(), "initial-password.txt") }
+func (p paths) webURL() string    { return filepath.Join(p.web(), "url.txt") }
 
 // results\ — записи для Wazuh і журнали служб
 func (p paths) results() string    { return filepath.Join(p.data, "results") }
