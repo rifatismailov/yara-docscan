@@ -1,4 +1,14 @@
-/* DocScan: VBA source inspection. See vba.h. */
+/* DocScan: перевірка вихідного тексту VBA. Опис API — у vba.h.
+
+   Як влаштовано: модуль VBA у vbaProject.bin (або в самому .doc/.xls) — це потік CFB виду
+   [скомпільований p-code][стиснений MS-OVBA вихідний текст]. Зміщення тексту записане в потоці dir
+   (MODULEOFFSET), але потік dir ми не розбираємо: натомість шукаємо в кожному потоці контейнер MS-OVBA
+   (байт 0x01 + заголовок chunk-а з сигнатурою 3), розпаковуємо його й перевіряємо, що текст починається з
+   "Attribute VB_...". Тоді шукаємо в тексті підозрілі конструкції (SUS), а в сирому контейнері — імена
+   процедур автозапуску (AUTOEXEC).
+
+   Ліміти: повне розпакування — до 4 MB на модуль; текст усіх модулів для повторного сканування (Layer 2)
+   накопичується в r->vba_code до ~2 MB; vba_evidence обмежено розміром поля. */
 
 #include "vba.h"
 #include "cfb.h"
@@ -8,8 +18,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Suspicious VBA constructs (same intent as the $sus regex in doc-scan.ps1).
-// We scan only decompressed VBA source, so these are strong malware signals.
+// Підозрілі конструкції VBA (той самий задум, що й регулярний вираз $sus у doc-scan.ps1).
+// Шукаємо лише в розпакованому тексті VBA, тож це сильні ознаки шкідливого макросу.
+// Пошук без урахування регістру й за підрядком ("Shell" знайдеться й у "WScript.Shell").
 static const char* SUS[] = {
     "powershell",   "cmd.exe",       "mshta",        "rundll32",
     "regsvr32",     "certutil",      "bitsadmin",    "WScript.Shell",
@@ -19,7 +30,8 @@ static const char* SUS[] = {
     "AutoOpen",     "Auto_Open",     "Document_Open", "Workbook_Open",
     "Auto_Exec",    NULL};
 
-// Append a keyword to the evidence string, "a | b | c" style, bounded.
+// Додати ключове слово до рядка доказів у стилі "a | b | c" з обмеженням довжини:
+// якщо слово (разом з " | ") вже не вміщається, воно просто не додається.
 static void add_evidence(docscan_result_t* r, const char* kw)
 {
   size_t used = strlen(r->vba_evidence);
@@ -38,11 +50,14 @@ static void add_evidence(docscan_result_t* r, const char* kw)
   r->vba_evidence[used + strlen(kw)] = '\0';
 }
 
+// Callback для docscan_cfb_foreach_stream: шукає в потоці перший модуль VBA (стиснений текст) і перевіряє його.
+// ud — docscan_result_t*. Завжди повертає 0, щоб обхід ішов далі по всіх потоках.
 static int vba_stream_cb(const uint8_t* data, size_t size, void* ud)
 {
   docscan_result_t* r = (docscan_result_t*) ud;
 
-  // Find an MS-OVBA container: a 0x01 byte followed by a chunk header (sig==3).
+  // Шукаємо контейнер MS-OVBA: байт 0x01, за ним заголовок chunk-а з сигнатурою 3
+  // (біти 12-14 заголовка, [MS-OVBA] 2.4.1.1.5).
   for (size_t i = 0; i + 3 < size; i++)
   {
     if (data[i] != 0x01)
@@ -52,9 +67,9 @@ static int vba_stream_cb(const uint8_t* data, size_t size, void* ud)
     if (((hdr & 0x7000) >> 12) != 3)
       continue;
 
-    // Cheap preview first: p-code holds many false 0x01 candidates, and a
-    // crafted stream can hold thousands; full decompression only when the
-    // preview starts like VBA source.
+    // Спершу дешевий попередній перегляд: у p-code багато хибних кандидатів 0x01, а
+    // підроблений потік може містити їх тисячі; повне розпакування — лише коли
+    // перегляд починається як текст VBA.
     size_t plen = 0;
     uint8_t* preview = docscan_msovba_decompress(data, size, i, 64, &plen);
     int looks_vba = preview != NULL && plen >= 8 &&
@@ -69,17 +84,24 @@ static int vba_stream_cb(const uint8_t* data, size_t size, void* ud)
     if (dec == NULL)
       continue;
 
-    // Real VBA module source begins with "Attribute VB_...".
+    // Справжній текст модуля VBA починається з "Attribute VB_..." (перевіряємо перші 48 байт).
     size_t head = dlen < 48 ? dlen : 48;
-    if (dlen >= 8 && docscan_contains_ci(dec, head, "Attribut"))
+    if (
+      dlen >= 8
+      && docscan_contains_ci(dec, head, "Attribut")
+    )
     {
       r->macro_present = 1;
 
-      // The module stream is [compiled p-code][compressed source]; the source
-      // container starts at i, so i = p-code size. Compiled code in a module
-      // whose source defines no procedure = the source was erased (stomping).
-      if (docscan_vba_count_procedures((const char*) dec, dlen) == 0 &&
-          i > (size_t) r->vba_pcode_nosrc && i < (size_t) 0x7fffffff)
+      // Потік модуля — [скомпільований p-code][стиснений текст]; контейнер тексту
+      // починається з i, отже i = розмір p-code. Скомпільований код у модулі, текст якого
+      // не визначає жодної процедури, означає, що текст стерто (VBA stomping).
+      // Зберігаємо найбільший такий p-code (і лише якщо він вміщається в int).
+      if (
+        docscan_vba_count_procedures((const char*) dec, dlen) == 0
+        && i > (size_t) r->vba_pcode_nosrc
+        && i < (size_t) 0x7fffffff
+      )
         r->vba_pcode_nosrc = (int) i;
 
       for (int k = 0; SUS[k] != NULL; k++)
@@ -91,7 +113,8 @@ static int vba_stream_cb(const uint8_t* data, size_t size, void* ud)
         }
       }
 
-      // Accumulate the full VBA source (capped) for optional Layer-2 rescanning.
+      // Накопичуємо повний текст VBA (з обмеженням) для необов'язкового повторного сканування (Layer 2).
+      // Межа перевіряється до додавання, тож останній модуль може її перевищити.
       if (r->vba_code_len < 2u * 1024 * 1024)
       {
         char* nb = (char*) realloc(r->vba_code, r->vba_code_len + dlen + 2);
@@ -100,22 +123,22 @@ static int vba_stream_cb(const uint8_t* data, size_t size, void* ud)
           r->vba_code = nb;
           memcpy(r->vba_code + r->vba_code_len, dec, dlen);
           r->vba_code_len += dlen;
-          r->vba_code[r->vba_code_len++] = '\n';  // separate modules
+          r->vba_code[r->vba_code_len++] = '\n';  // розділювач модулів
           r->vba_code[r->vba_code_len] = '\0';
         }
       }
 
       free(dec);
-      break;  // one VBA module per stream is enough
+      break;  // одного модуля VBA на потік досить
     }
 
     free(dec);
   }
 
-  return 0;  // keep scanning other streams
+  return 0;  // сканувати інші потоки далі
 }
 
-// Auto-run procedure names: the same list as DS_MACRO_AUTOEXEC in docscan-policy.yar.
+// Імена процедур автозапуску: той самий список, що й DS_MACRO_AUTOEXEC у docscan-policy.yar.
 static const char* AUTOEXEC[] = {
     "AutoOpen",      "Auto_Open",      "AutoExec",      "Auto_Exec",
     "AutoClose",     "Auto_Close",     "Document_Open", "Document_Close",
@@ -125,10 +148,10 @@ void docscan_scan_vba_container(const uint8_t* cfb, size_t size, docscan_result_
 {
   docscan_cfb_foreach_stream(cfb, size, vba_stream_cb, r);
 
-  // The whole raw container, not only the decompressed source: the p-code
-  // identifier table (_VBA_PROJECT) keeps procedure names even when the source
-  // was erased ("VBA stomping"), so an empty source + an auto-run name here is
-  // a reason to stay careful (DS_MACRO_STOMPED in the policy).
+  // Шукаємо в усьому сирому контейнері, а не лише в розпакованому тексті: таблиця
+  // ідентифікаторів p-code (_VBA_PROJECT) зберігає імена процедур, навіть коли текст
+  // стерто ("VBA stomping"), тож порожній текст + ім'я автозапуску тут — привід
+  // бути обережним (DS_MACRO_STOMPED у політиці).
   for (int k = 0; AUTOEXEC[k] != NULL; k++)
   {
     if (docscan_contains_ci(cfb, size, AUTOEXEC[k]))
@@ -139,12 +162,32 @@ void docscan_scan_vba_container(const uint8_t* cfb, size_t size, docscan_result_
   }
 }
 
+// Пробіл, табуляція або CR (кінець рядка '\n' обробляється окремо).
 static int is_blank(char c)
 {
   return c == ' ' || c == '\t' || c == '\r';
 }
 
-// p..end starts with the word w (ASCII, any case) followed by a space or tab.
+// Мала латинська літера для ASCII 'A'..'Z'; інші символи (зокрема не-ASCII) без змін.
+static char ascii_lower(char c)
+{
+  if (
+    c >= 'A'
+    && c <= 'Z'
+  )
+    c = (char) (c + 32);
+  return c;
+}
+
+// Чи може байт c почати ім'я процедури: латинська літера, '_' або будь-який байт >= 0x80
+// (ім'я може бути не-ASCII, напр. кирилицею в кодуванні документа).
+static int is_name_start(unsigned char c)
+{
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c >= 0x80;
+}
+
+// Чи починається p..end зі слова w (ASCII, без урахування регістру), за яким іде пробіл або табуляція.
+// Слово в самому кінці рядка (без пробілу після нього) не рахується.
 static int starts_word(const char* p, const char* end, const char* w)
 {
   size_t n = strlen(w);
@@ -154,12 +197,7 @@ static int starts_word(const char* p, const char* end, const char* w)
 
   for (size_t i = 0; i < n; i++)
   {
-    char a = p[i], b = w[i];
-    if (a >= 'A' && a <= 'Z')
-      a = (char) (a + 32);
-    if (b >= 'A' && b <= 'Z')
-      b = (char) (b + 32);
-    if (a != b)
+    if (ascii_lower(p[i]) != ascii_lower(w[i]))
       return 0;
   }
   return p[n] == ' ' || p[n] == '\t';
@@ -176,6 +214,7 @@ int docscan_vba_count_procedures(const char* code, size_t len)
   if (code == NULL)
     return 0;
 
+  // Рядок за рядком (до '\n'); кожен рядок: пробіли, модифікатори, потім Sub/Function/Property та ім'я.
   while (p < end)
   {
     const char* eol = (const char*) memchr(p, '\n', (size_t) (end - p));
@@ -183,9 +222,14 @@ int docscan_vba_count_procedures(const char* code, size_t len)
       eol = end;
 
     const char* q = p;
-    while (q < eol && is_blank(*q)) q++;
+    while (
+      q < eol
+      && is_blank(*q)
+    )
+      q++;
 
-    // optional access / storage modifiers: "Private Sub", "Public Static Function"
+    // необов'язкові модифікатори доступу / зберігання: "Private Sub", "Public Static Function"
+    // (у будь-якій кількості й порядку — після кожного знайденого перевіряємо список знову)
     for (int again = 1; again;)
     {
       again = 0;
@@ -194,22 +238,30 @@ int docscan_vba_count_procedures(const char* code, size_t len)
         if (starts_word(q, eol, MODS[k]))
         {
           q += strlen(MODS[k]);
-          while (q < eol && is_blank(*q)) q++;
+          while (
+            q < eol
+            && is_blank(*q)
+          )
+            q++;
           again = 1;
           break;
         }
       }
     }
 
-    // "Sub Name", "Function Name", "Property Get Name"; the name may be non-ASCII
+    // "Sub Name", "Function Name", "Property Get Name"; ім'я може бути не-ASCII
     for (int k = 0; KINDS[k] != NULL; k++)
     {
       if (starts_word(q, eol, KINDS[k]))
       {
         const char* n = q + strlen(KINDS[k]);
-        while (n < eol && is_blank(*n)) n++;
+        while (
+          n < eol
+          && is_blank(*n)
+        )
+          n++;
         unsigned char c = n < eol ? (unsigned char) *n : 0;
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c >= 0x80)
+        if (is_name_start(c))
           count++;
         break;
       }

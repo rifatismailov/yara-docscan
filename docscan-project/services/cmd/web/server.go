@@ -99,10 +99,28 @@ var routes = map[string]func(*server, *req){
 	"/logout":             (*server).logout,
 }
 
-// hostOK — Host запиту: лише наша адреса (сторінка з іншого «домену», що вказує на 127.0.0.1, не пройде).
-func (s *server) hostOK(h string) bool {
-	for _, ok := range []string{"127.0.0.1:" + s.port, "localhost:" + s.port, "[::1]:" + s.port} {
-		if strings.EqualFold(h, ok) {
+// localPort — порт, на який прийшов запит (8741 або 443); без з'єднання (тести) — порт -Listen.
+func (s *server) localPort(r *http.Request) string {
+	if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		if _, p, err := net.SplitHostPort(a.String()); err == nil {
+			return p
+		}
+	}
+	return s.port
+}
+
+// hostOK — Host запиту: лише наші імена і саме той порт, на який прийшло з'єднання (сторінка з іншого «домену»,
+// що вказує на 127.0.0.1, не пройде — DNS rebinding). На 443 браузер порт у Host не пише.
+func (s *server) hostOK(h, port string) bool {
+	name, hp, err := net.SplitHostPort(h)
+	if err != nil {
+		name, hp = strings.Trim(h, "[]"), "443"
+	}
+	if hp != port {
+		return false
+	}
+	for _, ok := range []string{WebName, "127.0.0.1", "localhost", "::1"} {
+		if strings.EqualFold(name, ok) {
 			return true
 		}
 	}
@@ -116,8 +134,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Strict-Transport-Security", "max-age=31536000")
-	if !s.hostOK(r.Host) {
-		http.Error(w, "use https://127.0.0.1:"+s.port+"/", http.StatusMisdirectedRequest)
+	if !s.hostOK(r.Host, s.localPort(r)) {
+		http.Error(w, "use "+webURL(s.localPort(r))+" or https://127.0.0.1:"+s.port+"/", http.StatusMisdirectedRequest)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/static/") {

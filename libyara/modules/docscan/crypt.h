@@ -1,9 +1,13 @@
-/* DocScan: the few crypto primitives the decryption of documents needs (header-only).
-   - RC4: here (OpenSSL 3+ keeps it in the legacy provider, off by default);
-   - MD5 / SHA-1 / SHA-2 and AES-CBC: OpenSSL EVP, the calls that exist in OpenSSL 1.1.1 (the Windows build)
-     and in 3.x / 4.x (macOS, Linux).
-   Without OpenSSL (the fuzz build: --without-crypto) DOCSCAN_CRYPTO is 0 and nothing is decrypted: the
-   documents are reported as encrypted, as before. */
+/* DocScan: кілька криптографічних примітивів, потрібних для розшифрування документів (лише заголовок).
+   - RC4: реалізовано тут (OpenSSL 3+ тримає його в провайдері legacy, який за замовчуванням вимкнено);
+   - MD5 / SHA-1 / SHA-2 і AES-CBC / AES-ECB: OpenSSL EVP, лише ті виклики, що є і в OpenSSL 1.1.1
+     (збірка для Windows), і в 3.x / 4.x (macOS, Linux).
+   Хто використовує: inspect_ole.c, inspect_pdf.c, oleobj.c (паролі за замовчуванням: "VelvetSweatshop"
+   для Excel, порожній пароль користувача для PDF).
+   Без OpenSSL (збірка для фазингу: --without-crypto) DOCSCAN_CRYPTO дорівнює 0 і нічого не розшифровується:
+   документи позначаються як зашифровані, як і раніше.
+   Це не захист даних, а лише відкриття документів зі стандартним паролем, тож RC4 / MD5 тут — вимога
+   форматів Office / PDF, а не вибір. */
 
 #ifndef DOCSCAN_CRYPT_H
 #define DOCSCAN_CRYPT_H
@@ -12,6 +16,7 @@
 #include <stdint.h>
 #include <string.h>
 
+// DOCSCAN_CRYPTO: 1 — є OpenSSL і функції ds_digest / ds_aes_* нижче; 0 — лише ds_rc4.
 #if defined(HAVE_LIBCRYPTO)
 #include <openssl/evp.h>
 #define DOCSCAN_CRYPTO 1
@@ -19,9 +24,11 @@
 #define DOCSCAN_CRYPTO 0
 #endif
 
-// RC4 in place
+// RC4 на місці: шифрує / розшифровує (це та сама операція) n байтів d ключем key (klen байтів).
+// Порожній ключ (klen == 0) — розклад ключа пропускається, щоб не ділити на нуль у i % klen.
 static inline void ds_rc4(const uint8_t* key, size_t klen, uint8_t* d, size_t n)
 {
+  // KSA (розклад ключа): перестановка s[0..255], перемішана байтами ключа.
   uint8_t s[256];
   for (int i = 0; i < 256; i++)
     s[i] = (uint8_t) i;
@@ -32,6 +39,8 @@ static inline void ds_rc4(const uint8_t* key, size_t klen, uint8_t* d, size_t n)
     s[i] = s[j];
     s[j] = t;
   }
+  // PRGA: для кожного байта даних — наступний байт ключового потоку, XOR з даними.
+  // "& 255" — те саме, що "% 256" для беззнакових.
   for (size_t k = 0, i = 0, j = 0; k < n; k++)
   {
     i = (i + 1) & 255;
@@ -45,7 +54,9 @@ static inline void ds_rc4(const uint8_t* key, size_t klen, uint8_t* d, size_t n)
 
 #if DOCSCAN_CRYPTO
 
-// digest of up to 4 pieces (NULL pieces skipped); md: EVP_md5(), EVP_sha1(), EVP_sha256() ...; 1 = ok
+// Хеш конкатенації до 4 шматків (a, b, c, d; шматок NULL пропускається) у out (розмір — за
+// алгоритмом: 16 для MD5, 20 для SHA-1, 32 для SHA-256 ...). md: EVP_md5(), EVP_sha1(), EVP_sha256() ...
+// Повертає 1 — успіх, 0 — помилка OpenSSL. EVP_MD_CTX_free(NULL) безпечний.
 static inline int ds_digest(const EVP_MD* md, uint8_t* out, const void* a, size_t an, const void* b, size_t bn,
                             const void* c, size_t cn, const void* d, size_t dn)
 {
@@ -59,7 +70,9 @@ static inline int ds_digest(const EVP_MD* md, uint8_t* out, const void* a, size_
   return ok;
 }
 
-// AES-CBC (key 16 / 24 / 32 bytes) without padding, n a multiple of 16; enc 1 = encrypt; 1 = ok
+// AES-CBC (ключ 16 / 24 / 32 байти) без доповнення (padding), n кратне 16 (розмір блока AES);
+// enc 1 — шифрувати, 0 — розшифрувати. Повертає 1 — успіх (записано рівно n байтів), 0 — помилка.
+// Розмір ключа, відмінний від 32 і 24, трактується як AES-128 (читаються 16 байтів key).
 static inline int ds_aes_cbc(const uint8_t* key, size_t klen, const uint8_t* iv, const uint8_t* in, size_t n,
                              uint8_t* out, int enc)
 {
@@ -73,7 +86,8 @@ static inline int ds_aes_cbc(const uint8_t* key, size_t klen, const uint8_t* iv,
   return ok && (size_t) (l1 + l2) == n;
 }
 
-// AES-ECB decrypt (key 16 / 24 / 32 bytes), n a multiple of 16; 1 = ok
+// Розшифрування AES-ECB (ключ 16 / 24 / 32 байти) без доповнення, n кратне 16. Повертає 1 — успіх
+// (рівно n байтів), 0 — помилка. Як і в ds_aes_cbc, інший розмір ключа означає AES-128.
 static inline int ds_aes_ecb_dec(const uint8_t* key, size_t klen, const uint8_t* in, size_t n, uint8_t* out)
 {
   const EVP_CIPHER* c = klen == 32 ? EVP_aes_256_ecb() : klen == 24 ? EVP_aes_192_ecb() : EVP_aes_128_ecb();
@@ -86,5 +100,5 @@ static inline int ds_aes_ecb_dec(const uint8_t* key, size_t klen, const uint8_t*
   return ok && (size_t) (l1 + l2) == n;
 }
 
-#endif
-#endif
+#endif  // DOCSCAN_CRYPTO
+#endif  // DOCSCAN_CRYPT_H

@@ -55,7 +55,7 @@ if (-not (Test-Path $updExe)) {
 }
 New-Item -ItemType Directory -Force "$stage\updater" | Out-Null
 Copy-Item $updExe "$stage\updater\"
-# web interface: docscan-web.exe (service DocScanWeb, https://127.0.0.1:8741/) - built by cirun next to the watcher, or here with Go
+# web interface: docscan-web.exe (service DocScanWeb, https://docscan.localhost/ and https://127.0.0.1:8741/) - built by cirun next to the watcher, or here with Go
 $webExe = "$Repo\docscan-project\services\cmd\web\docscan-web.exe"
 if (-not (Test-Path $webExe)) {
   if (-not (Get-Command go -EA SilentlyContinue)) { throw "$webExe is missing and Go is not installed" }

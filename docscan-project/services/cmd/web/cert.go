@@ -1,7 +1,7 @@
 package main
 
 // Сертифікат HTTPS для 127.0.0.1: самопідписаний, НЕ CA (не може підписати інші сертифікати), лише для 127.0.0.1 /
-// ::1 / localhost. install.ps1 кладе його публічну частину (cert.cer) у довірені кореневі Windows
+// ::1 / localhost / docscan.localhost (WebName). install.ps1 кладе його публічну частину (cert.cer) у довірені кореневі Windows
 // (Cert:\LocalMachine\Root), щоб браузер не попереджав; uninstall.ps1 прибирає.
 
 import (
@@ -31,7 +31,8 @@ const (
 // ensureCert — сертифікат є і дійсний ще certRenew — лишити; інакше новий. Повертає SHA-1 відбиток (як у Windows).
 func ensureCert(p paths, now time.Time) (thumb string, made bool, err error) {
 	if b, err := os.ReadFile(p.certPEM()); err == nil {
-		if c := parseCert(b); c != nil && c.NotAfter.Sub(now) > certRenew && fileExists(p.keyPEM()) {
+		// сертифікат без імені WebName (до 2026-12) — новий, щоб https://docscan.localhost/ був довіреним
+		if c := parseCert(b); c != nil && c.NotAfter.Sub(now) > certRenew && fileExists(p.keyPEM()) && c.VerifyHostname(WebName) == nil {
 			if !fileExists(p.certDER()) {
 				os.WriteFile(p.certDER(), c.Raw, 0o644)
 			}
@@ -53,7 +54,7 @@ func ensureCert(p paths, now time.Time) (thumb string, made bool, err error) {
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  false,
-		DNSNames:              []string{"localhost"},
+		DNSNames:              []string{WebName, "localhost"},
 		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)

@@ -14,7 +14,7 @@
 #      GitHub release; an update keeps the installed rules when --rules is not given;
 #   3) three launchd daemons (the Windows services): ua.docscan.watcher / .web / .updater - start with the
 #      system, root, restarted after a failure, background priority;
-#   4) web interface https://127.0.0.1:<port>/: certificate trusted in the System keychain, admin password;
+#   4) web interface https://docscan.localhost/ (port 443 if free; system install only) and https://127.0.0.1:<port>/: certificate trusted in the System keychain, admin password;
 #   5) Wazuh agent (/Library/Ossec): <localfile> json for results/docscan-results.json and docscan-updates.json.
 # Full Disk Access cannot be granted by a script (macOS privacy, TCC): the installer says what to switch on.
 set -euo pipefail
@@ -168,17 +168,20 @@ plist ua.docscan.updater "$UPD" -DataDir "$DATA" -InstallDir "$INSTALL"
 # --- 4. web interface ---
 if [ "$NO_WEB" = 0 ]; then
   WEB="$INSTALL/web/docscan-web"
-  step "web interface https://127.0.0.1:$WEB_PORT/"
+  step "web interface https://docscan.localhost/ (and https://127.0.0.1:$WEB_PORT/)"
   out="$("$WEB" -InitTLS -DataDir "$DATA" 2>&1 | tail -1)" || die "certificate: $out"
   if [ "$USER_MODE" = 0 ] && [ -f "$DATA/web/cert.cer" ]; then
-    # trusted for https://127.0.0.1 (a leaf certificate for 127.0.0.1 / localhost, not a CA)
+    # trusted for https://docscan.localhost and https://127.0.0.1 (a leaf certificate, not a CA)
     security delete-certificate -c "DocScan Web 127.0.0.1" /Library/Keychains/System.keychain >/dev/null 2>&1 || true
     security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain "$DATA/web/cert.cer" \
       && echo "  certificate trusted in the System keychain" || echo "  WARNING: the certificate is not trusted (the browser will warn)"
   fi
   # the temporary password is only in web/initial-password.txt (root only), never in the output or the install log
   "$WEB" -InitAuth -DataDir "$DATA" -Listen "127.0.0.1:$WEB_PORT" >/dev/null 2>&1 || die "web: the admin password was not created"
-  plist ua.docscan.web "$WEB" -DataDir "$DATA" -InstallDir "$INSTALL" -Listen "127.0.0.1:$WEB_PORT"
+  # port 443 (https://docscan.localhost/ without a port): only a root daemon can bind it; busy - docscan-web stays on $WEB_PORT
+  NAME_LISTEN="127.0.0.1:443"
+  [ "$USER_MODE" = 1 ] && NAME_LISTEN=""
+  plist ua.docscan.web "$WEB" -DataDir "$DATA" -InstallDir "$INSTALL" -Listen "127.0.0.1:$WEB_PORT" "-NameListen=$NAME_LISTEN"
 fi
 
 # --- 5. Wazuh agent ---
@@ -215,7 +218,8 @@ for l in "${LABELS[@]}"; do
   st="$(launchctl print "$DOMAIN/$l" 2>/dev/null | awk -F'= ' '/^\tstate/ {print $2; exit}')"
   echo "  service:  $l ${st:-not loaded}"
 done
-[ "$NO_WEB" = 0 ] && echo "  web:      https://127.0.0.1:$WEB_PORT/ (user admin; temporary password in $DATA/web/initial-password.txt)"
+WEB_URL="$(head -1 "$DATA/web/url.txt" 2>/dev/null | tr -d '\r')"
+[ "$NO_WEB" = 0 ] && echo "  web:      ${WEB_URL:-https://docscan.localhost:$WEB_PORT/} (also https://127.0.0.1:$WEB_PORT/; user admin; temporary password in $DATA/web/initial-password.txt)"
 if [ "$USER_MODE" = 0 ]; then
   echo
   echo "  !! Full Disk Access: System Settings > Privacy & Security > Full Disk Access -> add"

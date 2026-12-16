@@ -1,5 +1,29 @@
-/* DocScan remediation. See yara/docscan_disarm.h.
-   Cures a document in place (backup first). Uses miniz to rebuild OOXML zips. */
+/* DocScan: знешкодження ("лікування") документа. Інтерфейс -- yara/docscan_disarm.h.
+   Працює у шляху CLI (yara --docscan-disarm, вотчер), а НЕ в модулі сканування, який лише читає.
+   Робота ділиться на дві половини (для пісочниці Windows):
+     docscan_disarm_plan  -- розбирає (ворожий) документ і лікує його В ПАМ'ЯТІ; жодних файлових операцій;
+     docscan_disarm_apply -- лише файлові операції (резервна копія, видалення, заміна), нічого не розбирає.
+   docscan_disarm() -- обидві половини підряд в одному процесі.
+
+   Що саме прибирається (за прапорцями docscan_disarm_info, які заповнило сканування):
+     OOXML (.docx/.xlsm/...): zip перебудовується в пам'яті через miniz --
+       макроси: частини vbaProject.bin / vbaData.xml і зв'язки (.rels) та Override у [Content_Types].xml на них;
+       вкладені об'єкти: embeddings/oleObject*.bin і зв'язки на них;
+       віддалений шаблон: зв'язок attachedTemplate; протокольні обробники (ms-msdt:, search-ms: ...): їхні зв'язки;
+       DDE у Word: DDEAUTO -> REMOVED, DDE -> REM (та сама довжина), розбиті на кілька w:instrText поля DDE
+         затираються пробілами; DDE в Excel: формула <f> з service|'topic'!item вилучається (кешоване
+         значення <v> лишається), ddeService / ddeTopic у xl/externalLinks затираються пробілами.
+     RTF: керівне слово \objupdate ламається на \objupdatX (та сама довжина).
+     Решта (старий OLE .doc/.xls, вкладені об'єкти та DDE в RTF, PDF у разі прапорця quarantine, zip-архів,
+     OneNote, явний quarantine) лікуванню на місці не підлягає -> карантин: резервна копія + видалення файлу.
+     Поганий ярлик .lnk -> видалення (з резервною копією).
+
+   Безпечний перезапис: (1) спершу резервна копія оригіналу (у backup_dir з унікальним іменем
+   <name>.<n>.docscan-bak або поруч як <file>.docscan-bak), за потреби зашифрована (docscan_enc.h); якщо
+   копію не записано повністю -- файл НЕ чіпаємо взагалі; (2) вилікувані байти пишемо в <file>.docscan-tmp;
+   (3) видаляємо оригінал (якщо не вдалося -- напр., файл відкритий у Word -- прибираємо tmp і звітуємо);
+   (4) перейменовуємо tmp на ім'я оригіналу. Частина zip, яку не вдалося прочитати (або завелика: zip-бомба),
+   скасовує лікування цілком: документ без частини гірший, ніж незмінений. */
 
 #include <yara/docscan_disarm.h>
 #include <yara/docscan_enc.h>
@@ -13,38 +37,50 @@
 #include "search.h"  // docscan_rtf_control_word_at
 #include "zip.h"     // DOCSCAN_ZIP_MAX_ENTRY
 
-// ---- small helpers ----
-// All paths are UTF-8. On Windows they go through the wide-char CRT so names
-// with Cyrillic (or any non-ANSI) characters work; plain fopen() would read
-// the UTF-8 bytes as the ANSI code page.
+// Розмір буферів для шляхів (UTF-8 і широкі символи Windows).
+#define DS_PATH_MAX 4096
+
+// ---- дрібні допоміжні функції ----
+// Усі шляхи -- UTF-8. На Windows вони йдуть через широкосимвольну CRT, щоб працювали імена з кирилицею
+// (чи будь-якими не-ANSI символами); звичайний fopen() прочитав би байти UTF-8 як ANSI-кодову сторінку.
 #if defined(_WIN32)
-#include <io.h>     // _wrename (MSVC accepted it implicitly; clang does not)
+#include <io.h>     // _wrename (MSVC приймав його неявно; clang -- ні)
 #include <wchar.h>  // _wfopen, _wremove
 #include <windows.h>
 
+// UTF-8 s -> UTF-16 w (wn символів разом з NUL). 1 -- успіх, 0 -- помилка або не вмістилось.
 static int to_wide(const char* s, wchar_t* w, int wn)
 {
   return MultiByteToWideChar(CP_UTF8, 0, s, -1, w, wn) > 0;
 }
 
+// fopen() для шляху UTF-8 (через _wfopen). NULL -- помилка або шлях задовгий.
 static FILE* ds_fopen(const char* path, const char* mode)
 {
-  wchar_t wp[4096], wm[8];
-  if (!to_wide(path, wp, 4096) || !to_wide(mode, wm, 8))
+  wchar_t wp[DS_PATH_MAX], wm[8];
+  if (
+    !to_wide(path, wp, DS_PATH_MAX)
+    || !to_wide(mode, wm, 8)
+  )
     return NULL;
   return _wfopen(wp, wm);
 }
 
+// remove() для шляху UTF-8. 0 -- успіх, -1 -- помилка.
 static int ds_remove(const char* path)
 {
-  wchar_t wp[4096];
-  return to_wide(path, wp, 4096) ? _wremove(wp) : -1;
+  wchar_t wp[DS_PATH_MAX];
+  return to_wide(path, wp, DS_PATH_MAX) ? _wremove(wp) : -1;
 }
 
+// rename() для шляхів UTF-8. Як і _wrename, НЕ перезаписує наявний файл to. 0 -- успіх.
 static int ds_rename(const char* from, const char* to)
 {
-  wchar_t wf[4096], wt[4096];
-  if (!to_wide(from, wf, 4096) || !to_wide(to, wt, 4096))
+  wchar_t wf[DS_PATH_MAX], wt[DS_PATH_MAX];
+  if (
+    !to_wide(from, wf, DS_PATH_MAX)
+    || !to_wide(to, wt, DS_PATH_MAX)
+  )
     return -1;
   return _wrename(wf, wt);
 }
@@ -54,6 +90,8 @@ static int ds_rename(const char* from, const char* to)
 #define ds_rename rename
 #endif
 
+// Читає весь файл у новий буфер (malloc, на 1 байт більше і з NUL у кінці -- зручно для тексту).
+// *out / *out_len -- буфер і кількість прочитаних байтів. 0 -- успіх, -1 -- помилка (нічого не виділено).
 static int read_file(const char* path, unsigned char** out, size_t* out_len)
 {
   FILE* f = ds_fopen(path, "rb");
@@ -73,6 +111,8 @@ static int read_file(const char* path, unsigned char** out, size_t* out_len)
   return 0;
 }
 
+// Записує buf[0..len) у файл (створює / обрізає). 0 -- лише якщо записано все і fclose успішний
+// (fclose скидає буфери, тож помилка запису на диск може проявитись саме там).
 static int write_file(const char* path, const void* buf, size_t len)
 {
   FILE* f = ds_fopen(path, "wb");
@@ -83,6 +123,7 @@ static int write_file(const char* path, const void* buf, size_t len)
   return (wr == len && rc == 0) ? 0 : -1;
 }
 
+// 1, якщо файл існує і його можна відкрити на читання.
 static int file_exists(const char* path)
 {
   FILE* f = ds_fopen(path, "rb");
@@ -91,24 +132,33 @@ static int file_exists(const char* path)
   return f != NULL;
 }
 
+// Ім'я файлу без каталогу: усе після останнього '/' або '\' (вказівник усередину path).
 static const char* base_name(const char* path)
 {
   const char* b = path;
   for (const char* p = path; *p; p++)
-    if (*p == '/' || *p == '\\')
+    if (
+      *p == '/'
+      || *p == '\\'
+    )
       b = p + 1;
   return b;
 }
 
-// Copy the original before touching it. With a backup_dir the copy gets a
-// unique name there (<name>.<n>.docscan-bak), so repeated hits never overwrite
-// an earlier backup. Returns 0 only if the copy is fully written.
+// Копіює оригінал, перш ніж його чіпати. Якщо задано backup_dir, копія отримує там унікальне ім'я
+// (<name>.<n>.docscan-bak, n = 0, 1, ...), тож повторні спрацювання ніколи не перезаписують попередню
+// копію (після 100000 спроб береться останнє ім'я). Без backup_dir -- <path>.docscan-bak поруч.
+// Повертає 0, лише якщо копію записано повністю.
 static int backup(const char* path, const char* backup_dir)
 {
-  char bak[4096];
-  if (backup_dir != NULL && backup_dir[0] != '\0')
+  char bak[DS_PATH_MAX];
+  if (
+    backup_dir != NULL
+    && backup_dir[0] != '\0'
+  )
   {
     size_t l = strlen(backup_dir);
+    // роздільник потрібен, лише якщо backup_dir ним не закінчується
     const char* sep = (backup_dir[l - 1] == '/' || backup_dir[l - 1] == '\\') ? "" :
 #if defined(_WIN32)
                                                                                 "\\";
@@ -119,7 +169,10 @@ static int backup(const char* path, const char* backup_dir)
     do
     {
       snprintf(bak, sizeof(bak), "%s%s%s.%d.docscan-bak", backup_dir, sep, base_name(path), i++);
-    } while (file_exists(bak) && i < 100000);
+    } while (
+      file_exists(bak)
+      && i < 100000
+    );
   }
   else
   {
@@ -133,8 +186,9 @@ static int backup(const char* path, const char* backup_dir)
     fprintf(stderr, "docscan-disarm: cannot read %s for backup (errno %d)\n", path, errno);
     return -1;
   }
-  // yara --docscan-encrypt-store (the watcher): the copy is stored encrypted (yara/docscan_enc.h) - the
-  // quarantine holds malicious files, an antivirus on the PC must not see them in clear
+  // yara --docscan-encrypt-store (вотчер): копія зберігається зашифрованою (yara/docscan_enc.h) -- у
+  // карантині лежать шкідливі файли, і антивірус на ПК не повинен бачити їх відкритими. Без цього
+  // режиму docscan_enc_store_buf віддає ті самі байти.
   const void* wb;
   size_t wn;
   void* tofree;
@@ -152,6 +206,7 @@ static int backup(const char* path, const char* backup_dir)
   return rc;
 }
 
+// Дописує s до рядка дій dst (розмір sz) через кому: "a" -> "a,b". Якщо місця немає -- обрізає / пропускає.
 static void append(char* dst, size_t sz, const char* s)
 {
   size_t l = strlen(dst);
@@ -159,28 +214,34 @@ static void append(char* dst, size_t sz, const char* s)
     snprintf(dst + l, sz - l, "%s%s", l ? "," : "", s);
 }
 
-// ---- RTF: break the \objupdate control word (in memory) ----
-// -> a cured copy in *out (NULL if nothing changed)
+// ---- RTF: ламаємо керівне слово \objupdate (у пам'яті) ----
+// \objupdate змушує Word оновити (тобто завантажити й запустити) вкладений об'єкт одразу під час відкриття,
+// без кліку користувача. Заміна останньої літери (\objupdatX) робить слово невідомим -- Word його ігнорує,
+// а довжина і решта файлу не змінюються.
+// -> вилікувана копія в *out (malloc; NULL, якщо нічого не змінено). 0 -- успіх, -1 -- брак пам'яті.
 static int cure_rtf_mem(const unsigned char* in, size_t n, unsigned char** out, size_t* out_len,
                         char* action, size_t asz)
 {
   *out = NULL;
   *out_len = 0;
   unsigned char* b = NULL;
-  for (size_t i = 0; i + 10 <= n; i++)
+  for (size_t i = 0; i + 10 <= n; i++)  // 10 = strlen("\\objupdate")
   {
-    // only the real control word (the same test as detection): escaped text "\\objupdate" in a
-    // document is left untouched
-    if (in[i] == '\\' && docscan_rtf_control_word_at(in, n, i, "objupdate"))
+    // лише справжнє керівне слово (та сама перевірка, що й у виявленні): екранований текст "\\objupdate"
+    // у документі не чіпаємо
+    if (
+      in[i] == '\\'
+      && docscan_rtf_control_word_at(in, n, i, "objupdate")
+    )
     {
-      if (b == NULL)
+      if (b == NULL)  // копію робимо ліниво -- лише коли є що міняти
       {
         b = (unsigned char*) malloc(n);
         if (b == NULL)
           return -1;
         memcpy(b, in, n);
       }
-      b[i + 9] = 'X';  // \objupdate -> \objupdatX (control word broken)
+      b[i + 9] = 'X';  // i + 9 -- остання літера 'e': \objupdate -> \objupdatX (слово зламане)
     }
   }
   if (b != NULL)
@@ -192,45 +253,67 @@ static int cure_rtf_mem(const unsigned char* in, size_t n, unsigned char** out, 
   return 0;
 }
 
-// ---- OOXML string edits ----
+// ---- правки тексту OOXML ----
+// Мала латинська літера для ASCII (A-Z -> a-z), решта байтів без змін. Не tolower(): та залежить від локалі.
 static int lower_c(unsigned char c)
 {
   return (c >= 'A' && c <= 'Z') ? c + 32 : c;
 }
 
-// Neutralise DDE field instructions in place (same length, XML stays valid):
+// Чи починається s з lit (n байтів, lit -- малими літерами) без урахування регістру ASCII.
+// Межі s перевіряє викликач (має бути щонайменше n байтів).
+static int starts_ci(const unsigned char* s, const char* lit, size_t n)
+{
+  for (size_t k = 0; k < n; k++)
+    if (lower_c(s[k]) != lit[k])
+      return 0;
+  return 1;
+}
+
+// Знешкоджує інструкції полів DDE на місці (та сама довжина, XML лишається валідним):
 //   DDEAUTO ... -> REMOVED ...      DDE ... -> REM ...
-// Case-insensitive, like detection, and only at the start of a field
-// instruction (after '>' or '"' plus spaces), so ordinary text that merely
-// contains the letters "DDE" is left alone.
+// Без урахування регістру, як і виявлення, і лише на початку інструкції поля (після '>' або '"' і
+// пробілів), тож звичайний текст, у якому просто трапляються літери "DDE", не зачіпається.
 static void strip_dde(unsigned char* buf, size_t len)
 {
   for (size_t i = 0; i + 4 <= len; i++)
   {
-    if (lower_c(buf[i]) != 'd' || lower_c(buf[i + 1]) != 'd' ||
-        lower_c(buf[i + 2]) != 'e')
+    if (!starts_ci(buf + i, "dde", 3))
       continue;
 
+    // що стоїть перед "dde" (пропускаючи пробіли): має бути кінець тега або лапка атрибута w:instr
     size_t k = i;
-    while (k > 0 && buf[k - 1] == ' ')
+    while (
+      k > 0
+      && buf[k - 1] == ' '
+    )
       k--;
-    if (k == 0 || (buf[k - 1] != '>' && buf[k - 1] != '"'))
+    if (
+      k == 0
+      || (
+        buf[k - 1] != '>'
+        && buf[k - 1] != '"'
+      )
+    )
       continue;
 
-    if (i + 7 <= len && lower_c(buf[i + 3]) == 'a' && lower_c(buf[i + 4]) == 'u' &&
-        lower_c(buf[i + 5]) == 't' && lower_c(buf[i + 6]) == 'o')
+    if (
+      i + 7 <= len
+      && starts_ci(buf + i + 3, "auto", 4)
+    )
       memcpy(buf + i, "REMOVED", 7);
     else if (buf[i + 3] == ' ')
       memcpy(buf + i, "REM", 3);
   }
 }
 
-// Word complex fields whose joined instruction starts with DDE (possibly
-// split over several <w:instrText> runs): blank every run of that field with
-// spaces (same length, XML stays valid, the field instruction becomes empty).
+// Складні поля Word (w:fldChar begin ... separate/end), чия зібрана інструкція починається з DDE (можливо,
+// розбита на кілька прогонів <w:instrText>): усі прогони такого поля затираються пробілами (та сама
+// довжина, XML валідний, інструкція поля стає порожньою). Для перевірки достатньо перших 16 символів
+// інструкції (head); запам'ятовуємо до 64 прогонів поля. Вкладене поле (новий begin) скидає накопичене.
 static void blank_dde_fields(unsigned char* buf, size_t len)
 {
-  size_t runs[64][2];  // [start, end) of each instrText content in the field
+  size_t runs[64][2];  // [початок, кінець) вмісту кожного instrText у полі
   int nr = 0, open = 0;
   char head[16];
   size_t hl = 0;
@@ -239,44 +322,78 @@ static void blank_dde_fields(unsigned char* buf, size_t len)
   {
     if (buf[i] != '<')
       continue;
-    if (len - i > 10 && memcmp(buf + i, "<w:fldChar", 10) == 0)
+    if (
+      len - i > 10
+      && memcmp(buf + i, "<w:fldChar", 10) == 0
+    )
     {
+      // знайти кінець тега і подивитись значення w:fldCharType усередині нього
       size_t g = i;
-      while (g < len && buf[g] != '>')
+      while (
+        g < len
+        && buf[g] != '>'
+      )
         g++;
       size_t tl = g - i;
-      int is = 0, ie = 0;
+      int is = 0, ie = 0;  // is: "begin"; ie: "separate" або "end" (кінець інструкції)
       for (size_t k = i; k + 7 <= i + tl; k++)
       {
         if (memcmp(buf + k, "\"begin\"", 7) == 0) is = 1;
-        if (k + 10 <= i + tl && memcmp(buf + k, "\"separate\"", 10) == 0) ie = 1;
-        if (k + 5 <= i + tl && memcmp(buf + k, "\"end\"", 5) == 0) ie = 1;
+        if (
+          k + 10 <= i + tl
+          && memcmp(buf + k, "\"separate\"", 10) == 0
+        )
+          ie = 1;
+        if (
+          k + 5 <= i + tl
+          && memcmp(buf + k, "\"end\"", 5) == 0
+        )
+          ie = 1;
       }
       if (is)
       {
         open = 1; nr = 0; hl = 0;
       }
-      else if (open && ie)
+      else if (
+        open
+        && ie
+      )
       {
         size_t h = 0;
-        while (h < hl && head[h] == ' ')
+        while (
+          h < hl
+          && head[h] == ' '
+        )
           h++;
-        if (hl - h >= 3 && lower_c(head[h]) == 'd' && lower_c(head[h + 1]) == 'd' &&
-            lower_c(head[h + 2]) == 'e')
+        if (
+          hl - h >= 3
+          && starts_ci((const unsigned char*) head + h, "dde", 3)
+        )
           for (int r = 0; r < nr; r++)
             memset(buf + runs[r][0], ' ', runs[r][1] - runs[r][0]);
         open = 0;
       }
     }
-    else if (open && len - i > 12 && memcmp(buf + i, "<w:instrText", 12) == 0)
+    else if (
+      open
+      && len - i > 12
+      && memcmp(buf + i, "<w:instrText", 12) == 0
+    )
     {
+      // вміст між '>' тега і наступним '<' -- шматок інструкції
       size_t c = i;
-      while (c < len && buf[c] != '>')
+      while (
+        c < len
+        && buf[c] != '>'
+      )
         c++;
       if (c >= len)
         break;
       size_t s0 = ++c;
-      while (c < len && buf[c] != '<')
+      while (
+        c < len
+        && buf[c] != '<'
+      )
       {
         if (hl < sizeof(head))
           head[hl++] = (char) buf[c];
@@ -288,12 +405,19 @@ static void blank_dde_fields(unsigned char* buf, size_t len)
         runs[nr][1] = c;
         nr++;
       }
-      i = c - 1;
+      i = c - 1;  // далі цикл стане на '<' закривального тега
     }
   }
 }
 
-// Excel: service|'topic'!item inside <f>..</f> is a DDE formula.
+// Символ імені DDE-сервісу в формулі Excel (cmd, msexcel, Excel.Sheet ...): латинська літера, цифра, '_' або '.'.
+static int is_service_char(unsigned char c)
+{
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.';
+}
+
+// Excel: service|'topic'!item усередині <f>..</f> -- це DDE-формула. 1, якщо в f[0..len) є '|', перед
+// яким стоїть хоча б один символ імені сервісу, а десь після нього -- '!'.
 static int is_dde_formula(const unsigned char* f, size_t len)
 {
   for (size_t p = 1; p < len; p++)
@@ -301,17 +425,23 @@ static int is_dde_formula(const unsigned char* f, size_t len)
     if (f[p] != '|')
       continue;
     size_t k = p;
-    while (k > 0 && ((f[k - 1] >= 'a' && f[k - 1] <= 'z') || (f[k - 1] >= 'A' && f[k - 1] <= 'Z') ||
-                     (f[k - 1] >= '0' && f[k - 1] <= '9') || f[k - 1] == '_' || f[k - 1] == '.'))
+    while (
+      k > 0
+      && is_service_char(f[k - 1])
+    )
       k--;
-    if (k < p && memchr(f + p, '!', len - p) != NULL)
+    if (
+      k < p
+      && memchr(f + p, '!', len - p) != NULL
+    )
       return 1;
   }
   return 0;
 }
 
-// Drop every <f ...>..</f> holding a DDE formula; the cached <v> value stays,
-// leaving a plain value cell. Returns a new malloc'd buffer.
+// Вилучає кожен <f ...>..</f> з DDE-формулою; кешоване значення <v> лишається, тож клітинка стає
+// звичайним значенням. Порожній <f .../> не чіпаємо. Повертає новий буфер (malloc, довжина в *out_len),
+// NULL -- брак пам'яті.
 static unsigned char* remove_dde_formulas(const unsigned char* in, size_t len, size_t* out_len)
 {
   unsigned char* out = (unsigned char*) malloc(len + 1);
@@ -320,19 +450,39 @@ static unsigned char* remove_dde_formulas(const unsigned char* in, size_t len, s
   size_t o = 0, i = 0;
   while (i < len)
   {
-    if (in[i] == '<' && i + 2 < len && in[i + 1] == 'f' && (in[i + 2] == '>' || in[i + 2] == ' '))
+    if (
+      in[i] == '<'
+      && i + 2 < len
+      && in[i + 1] == 'f'
+      && (
+        in[i + 2] == '>'
+        || in[i + 2] == ' '
+      )
+    )
     {
       size_t g = i;
-      while (g < len && in[g] != '>')
+      while (
+        g < len
+        && in[g] != '>'
+      )
         g++;
-      if (g < len && in[g - 1] != '/')
+      if (
+        g < len
+        && in[g - 1] != '/'
+      )
       {
-        size_t c0 = g + 1, e = c0;
-        while (e + 4 <= len && memcmp(in + e, "</f>", 4) != 0)
+        size_t c0 = g + 1, e = c0;  // c0 -- початок тексту формули, e -- позиція "</f>"
+        while (
+          e + 4 <= len
+          && memcmp(in + e, "</f>", 4) != 0
+        )
           e++;
-        if (e + 4 <= len && is_dde_formula(in + c0, e - c0))
+        if (
+          e + 4 <= len
+          && is_dde_formula(in + c0, e - c0)
+        )
         {
-          i = e + 4;  // skip the whole element
+          i = e + 4;  // пропустити весь елемент
           continue;
         }
       }
@@ -343,7 +493,7 @@ static unsigned char* remove_dde_formulas(const unsigned char* in, size_t len, s
   return out;
 }
 
-// <ddeLink ddeService=".." ddeTopic=".."> : blank both values (same length).
+// <ddeLink ddeService=".." ddeTopic=".."> : затерти обидва значення пробілами (та сама довжина).
 static void blank_ddelink(unsigned char* buf, size_t len)
 {
   const char* names[2] = {"ddeService=\"", "ddeTopic=\""};
@@ -360,8 +510,9 @@ static void blank_ddelink(unsigned char* buf, size_t len)
   }
 }
 
-// Remove every <Relationship ...> / <Override ...> element whose text contains
-// any of the given markers. Returns a new malloc'd buffer (len in *out_len).
+// Вилучає кожен елемент <Relationship ...> / <Override ...>, у тексті якого (від '<' до '>') є хоч один
+// із маркерів (просте входження підрядка). Решта байтів копіюється як є. Повертає новий буфер (malloc,
+// довжина в *out_len), NULL -- брак пам'яті.
 static unsigned char* remove_elements(
     const unsigned char* in,
     size_t in_len,
@@ -375,18 +526,31 @@ static unsigned char* remove_elements(
   size_t o = 0, i = 0;
   while (i < in_len)
   {
-    // Length-checked compare: the extracted part is not NUL-terminated, and a
-    // '<' in its last bytes made strncmp read past the end (found by libFuzzer).
-    if (in[i] == '<' &&
-        ((in_len - i >= 13 && memcmp(in + i, "<Relationship", 13) == 0) ||
-         (in_len - i >= 9 && memcmp(in + i, "<Override", 9) == 0)))
+    // Порівняння з перевіркою довжини: витягнута частина не закінчується NUL, і '<' в її останніх
+    // байтах змушував strncmp читати за кінець буфера (знайшов libFuzzer).
+    if (
+      in[i] == '<'
+      && (
+        (
+          in_len - i >= 13
+          && memcmp(in + i, "<Relationship", 13) == 0
+        )
+        || (
+          in_len - i >= 9
+          && memcmp(in + i, "<Override", 9) == 0
+        )
+      )
+    )
     {
-      // find element end ">"
+      // знайти кінець елемента ">"
       size_t j = i;
-      while (j < in_len && in[j] != '>')
+      while (
+        j < in_len
+        && in[j] != '>'
+      )
         j++;
       if (j < in_len)
-        j++;  // include '>'
+        j++;  // включно з '>'
       size_t elen = j - i;
       int drop = 0;
       for (int m = 0; m < nmarkers && !drop; m++)
@@ -412,14 +576,19 @@ static unsigned char* remove_elements(
   return out;
 }
 
+// 1, якщо рядок name закінчується на suffix.
 static int name_is(const char* name, const char* suffix)
 {
   size_t ln = strlen(name), ls = strlen(suffix);
   return ln >= ls && strcmp(name + ln - ls, suffix) == 0;
 }
 
-// The cured zip is built in memory (*out, malloc'ed); the caller writes it. miniz's own file API uses
-// ANSI fopen() and fails on non-ANSI paths on Windows - and in the sandbox there is no file access at all.
+// Лікує OOXML: читає zip buf[0..size) і записує новий zip у пам'ять, відкидаючи / правлячи частини за
+// прапорцями info (див. шапку файлу). Вилікований zip -- у *out (malloc), записує його викликач. Власний
+// файловий API miniz користується ANSI fopen() і ламається на не-ANSI шляхах у Windows, а в пісочниці
+// доступу до файлів немає взагалі. Порядок частин у новому zip -- той самий, що в оригіналі; кожна частина
+// стискається заново (MZ_DEFAULT_COMPRESSION). У action дописується, що зроблено.
+// 0 -- успіх; -1 -- zip не відкрився або якусь частину не вдалося прочитати (тоді "failed:unreadable-part").
 static int cure_ooxml_mem(const unsigned char* buf, size_t size, const docscan_disarm_info* info,
                           unsigned char** out, size_t* out_len, char* action, size_t asz)
 {
@@ -438,11 +607,12 @@ static int cure_ooxml_mem(const unsigned char* buf, size_t size, const docscan_d
     return -1;
   }
 
-  // markers for relationship/override removal
+  // маркери для вилучення Relationship / Override: схеми протокольних обробників, через які документ
+  // запускає зовнішню програму (ms-msdt: -- Follina, CVE-2022-30190; search-ms: тощо)
   static const char* handlers[] = {
       "ms-msdt:", "search-ms:", "search:", "ms-officecmd:", "mhtml:",
       "ms-word:", "ms-excel:", "ms-powerpoint:", "!x-usc:", NULL};
-  const char* markers[16];
+  const char* markers[16];  // найбільше 3 + 9 обробників = 12
   int nm = 0;
   if (info->macro) markers[nm++] = "vbaProject";
   if (info->embedded) markers[nm++] = "oleObject";
@@ -463,16 +633,24 @@ static int cure_ooxml_mem(const unsigned char* buf, size_t size, const docscan_d
     }
     const char* name = st.m_filename;
 
-    // skip (drop) malicious binary parts
-    if (info->macro && (name_is(name, "vbaProject.bin") ||
-                        name_is(name, "vbaData.xml")))
+    // шкідливі двійкові частини просто не переносимо в новий zip
+    if (
+      info->macro
+      && (
+        name_is(name, "vbaProject.bin")
+        || name_is(name, "vbaData.xml")
+      )
+    )
       continue;
-    if (info->embedded && strstr(name, "embeddings/oleObject") &&
-        name_is(name, ".bin"))
+    if (
+      info->embedded
+      && strstr(name, "embeddings/oleObject")
+      && name_is(name, ".bin")
+    )
       continue;
 
-    // A part we can't (or won't: zip-bomb size) read must not be silently
-    // dropped from the cured document — give up and leave the file as is.
+    // Частину, яку ми не можемо (або не хочемо: розмір zip-бомби) прочитати, не можна мовчки викинути з
+    // вилікуваного документа -- здаємось і лишаємо файл як є.
     void* data = NULL;
     size_t dsize = 0;
     if (st.m_uncomp_size <= DOCSCAN_ZIP_MAX_ENTRY)
@@ -483,34 +661,54 @@ static int cure_ooxml_mem(const unsigned char* buf, size_t size, const docscan_d
       break;
     }
 
+    // payload / esize -- що саме піде в новий zip: оригінал (можливо, поправлений на місці) або нова копія
     void* edited = NULL;
     size_t esize = dsize;
     const void* payload = data;
 
-    if (name_is(name, ".rels") && nm > 0)
+    if (
+      name_is(name, ".rels")
+      && nm > 0
+    )
     {
       edited = remove_elements(data, dsize, markers, nm, &esize);
       if (edited) payload = edited;
     }
-    else if (info->macro && name_is(name, "[Content_Types].xml"))
+    else if (
+      info->macro
+      && name_is(name, "[Content_Types].xml")
+    )
     {
       const char* mk[1] = {"vbaProject"};
       edited = remove_elements(data, dsize, mk, 1, &esize);
       if (edited) payload = edited;
     }
-    else if (info->dde_auto &&
-             (strstr(name, "word/document.xml") || strstr(name, "word/header") ||
-              strstr(name, "word/footer")))
+    else if (
+      info->dde_auto
+      && (
+        strstr(name, "word/document.xml")
+        || strstr(name, "word/header")
+        || strstr(name, "word/footer")
+      )
+    )
     {
-      strip_dde((unsigned char*) data, dsize);         // in-place, same length
-      blank_dde_fields((unsigned char*) data, dsize);  // split DDE fields
+      strip_dde((unsigned char*) data, dsize);         // на місці, та сама довжина
+      blank_dde_fields((unsigned char*) data, dsize);  // поля DDE, розбиті на кілька прогонів
     }
-    else if (info->dde_auto && strstr(name, "xl/worksheets/") && name_is(name, ".xml"))
+    else if (
+      info->dde_auto
+      && strstr(name, "xl/worksheets/")
+      && name_is(name, ".xml")
+    )
     {
       edited = remove_dde_formulas(data, dsize, &esize);
       if (edited) payload = edited;
     }
-    else if (info->dde_auto && strstr(name, "xl/externalLinks/") && name_is(name, ".xml"))
+    else if (
+      info->dde_auto
+      && strstr(name, "xl/externalLinks/")
+      && name_is(name, ".xml")
+    )
     {
       blank_ddelink((unsigned char*) data, dsize);
     }
@@ -526,7 +724,7 @@ static int cure_ooxml_mem(const unsigned char* buf, size_t size, const docscan_d
     failed = !mz_zip_writer_finalize_heap_archive(&zout, &zbuf, &zsize);
   if (!failed)
   {
-    // hand over a malloc'ed copy (miniz memory is freed with mz_free)
+    // віддаємо копію в пам'яті malloc (пам'ять miniz звільняється через mz_free)
     *out = (unsigned char*) malloc(zsize ? zsize : 1);
     if (*out == NULL)
       failed = 1;
@@ -555,62 +753,97 @@ static int cure_ooxml_mem(const unsigned char* buf, size_t size, const docscan_d
   return 0;
 }
 
+// Звільняє буфер *cured, виданий docscan_disarm_plan.
 void docscan_disarm_free(unsigned char* p)
 {
   free(p);
 }
 
+// Значення docscan_disarm_info.type (див. yara/docscan_disarm.h). Це НЕ DOCSCAN_TYPE_* з magic.h.
+enum
+{
+  DISARM_T_OOXML = 1,
+  DISARM_T_OLE = 2,
+  DISARM_T_RTF = 3,
+  DISARM_T_PDF = 4,
+  DISARM_T_LNK = 5,
+  DISARM_T_ZIP = 6,      // звичайний zip-архів
+  DISARM_T_ONENOTE = 7
+};
+
+// Перша половина: вирішує, що робити з документом data[0..len), і, якщо його можна вилікувати на місці,
+// лікує в пам'яті (*cured, звільняти docscan_disarm_free). Файлів не чіпає. action -- що зроблено / буде
+// зроблено ("removed:vbaProject.bin", "quarantined", "detect-only" ...).
+// Повертає DOCSCAN_DISARM_NONE / DELETE / REPLACE / FAILED.
 int docscan_disarm_plan(const unsigned char* data, size_t len, const docscan_disarm_info* info,
                         unsigned char** cured, size_t* cured_len, char* action, size_t asz)
 {
   *cured = NULL;
   *cured_len = 0;
-  if (action && asz)
+  if (
+    action
+    && asz
+  )
     action[0] = 0;
-  if (!info || !info->present)
+  if (
+    !info
+    || !info->present
+  )
     return DOCSCAN_DISARM_NONE;
 
   int any = info->macro || info->remote_template || info->protocol_handler ||
             info->dde_auto || info->embedded || info->rtf_objupdate ||
             info->lnk_bad || info->quarantine;
 
-  // HIGH verdict but the policy asked for no action: report it.
+  // Вердикт HIGH, але політика не попросила жодної дії: лише повідомляємо.
   if (!any)
   {
     append(action, asz, "detect-only");
     return DOCSCAN_DISARM_NONE;
   }
 
-  // Legacy OLE (.doc/.xls) cannot be cured in place reliably -> quarantine.
-  // RTF: \objupdate can be stripped, an embedded object (Equation, Package)
-  // cannot be cut out reliably -> quarantine.
-  // A plain ZIP archive / a OneNote section: the dangerous file is INSIDE it -> the whole file goes to quarantine.
-  // RTF DDE field: the instruction can be split over groups and escapes -> quarantine too.
-  int quarantine = info->quarantine || (info->type == 2) || (info->type == 6) || (info->type == 7) ||
-                   (info->type == 3 && (info->embedded || info->dde_auto));
+  // Старий OLE (.doc/.xls) надійно вилікувати на місці не вийде -> карантин.
+  // RTF: \objupdate можна зламати, а вкладений об'єкт (Equation, Package) надійно вирізати не можна -> карантин.
+  // Звичайний ZIP-архів / розділ OneNote: небезпечний файл ВСЕРЕДИНІ -> увесь файл у карантин.
+  // Поле DDE в RTF: інструкцію можна розбити на групи й екрановані символи -> теж карантин.
+  int quarantine = info->quarantine || (info->type == DISARM_T_OLE) || (info->type == DISARM_T_ZIP) ||
+                   (info->type == DISARM_T_ONENOTE) ||
+                   (info->type == DISARM_T_RTF && (info->embedded || info->dde_auto));
 
-  // PDF: only quarantine is possible.
-  if (info->type == 4 && !quarantine)
+  // PDF: можливий лише карантин.
+  if (
+    info->type == DISARM_T_PDF
+    && !quarantine
+  )
   {
     append(action, asz, "detect-only");
     return DOCSCAN_DISARM_NONE;
   }
 
-  // Quarantine / LNK: the file itself goes away (the backup keeps it).
-  if (quarantine || (info->type == 5 && info->lnk_bad))
+  // Карантин / LNK: сам файл прибирається (резервна копія його зберігає).
+  if (
+    quarantine
+    || (
+      info->type == DISARM_T_LNK
+      && info->lnk_bad
+    )
+  )
   {
-    append(action, asz, info->type == 5 && !quarantine ? "deleted:lnk" : "quarantined");
+    append(action, asz, info->type == DISARM_T_LNK && !quarantine ? "deleted:lnk" : "quarantined");
     return DOCSCAN_DISARM_DELETE;
   }
 
-  if (info->type == 3 && info->rtf_objupdate)
+  if (
+    info->type == DISARM_T_RTF
+    && info->rtf_objupdate
+  )
   {
     if (cure_rtf_mem(data, len, cured, cured_len, action, asz) != 0)
       return DOCSCAN_DISARM_FAILED;
-    return *cured ? DOCSCAN_DISARM_REPLACE : DOCSCAN_DISARM_NONE;  // nothing to break: unchanged
+    return *cured ? DOCSCAN_DISARM_REPLACE : DOCSCAN_DISARM_NONE;  // нічого ламати: файл без змін
   }
 
-  if (info->type == 1)
+  if (info->type == DISARM_T_OOXML)
     return cure_ooxml_mem(data, len, info, cured, cured_len, action, asz) == 0 ? DOCSCAN_DISARM_REPLACE
                                                                                 : DOCSCAN_DISARM_FAILED;
 
@@ -618,18 +851,28 @@ int docscan_disarm_plan(const unsigned char* data, size_t len, const docscan_dis
   return DOCSCAN_DISARM_NONE;
 }
 
+// Друга половина: виконує план kind над файлом path (UTF-8). Нічого не розбирає, лише файлові операції:
+// резервна копія -> видалення (DELETE) або заміна вмістом cured (REPLACE) через <path>.docscan-tmp.
+// out_action -- підсумок: дія плану або "failed:backup" / "failed:delete" / "failed:write" / "failed:replace".
+// 0 -- успіх (або нічого робити), -1 -- помилка.
 int docscan_disarm_apply(const char* path, const char* backup_dir, int kind, const unsigned char* cured,
                          size_t cured_len, const char* plan_action, char* out_action, size_t out_action_sz)
 {
-  if (out_action && out_action_sz)
+  if (
+    out_action
+    && out_action_sz
+  )
     out_action[0] = 0;
-  if (kind == DOCSCAN_DISARM_NONE || kind == DOCSCAN_DISARM_FAILED)
+  if (
+    kind == DOCSCAN_DISARM_NONE
+    || kind == DOCSCAN_DISARM_FAILED
+  )
   {
     append(out_action, out_action_sz, plan_action ? plan_action : "");
     return kind == DOCSCAN_DISARM_FAILED ? -1 : 0;
   }
 
-  // Never modify or delete a file whose backup could not be written.
+  // Ніколи не змінювати і не видаляти файл, резервну копію якого не вдалося записати.
   if (backup(path, backup_dir) != 0)
   {
     append(out_action, out_action_sz, "failed:backup");
@@ -647,10 +890,11 @@ int docscan_disarm_apply(const char* path, const char* backup_dir, int kind, con
     return 0;
   }
 
-  // replace the original with the cured copy through a temp file. If the original cannot be removed
-  // (open in another program, e.g. Word holds it) leave it untouched and report it, so the caller can
-  // retry later; the backup already exists.
-  char tmp[4096];
+  // Замінюємо оригінал вилікуваною копією через тимчасовий файл. Якщо оригінал не видаляється (відкритий
+  // в іншій програмі, напр. його тримає Word) -- лишаємо його недоторканим і звітуємо, щоб викликач міг
+  // спробувати пізніше; резервна копія вже є. (Видалення перед rename -- бо на Windows rename не
+  // перезаписує наявний файл.)
+  char tmp[DS_PATH_MAX];
   snprintf(tmp, sizeof(tmp), "%s.docscan-tmp", path);
   if (write_file(tmp, cured, cured_len) != 0)
   {
@@ -660,13 +904,13 @@ int docscan_disarm_apply(const char* path, const char* backup_dir, int kind, con
   }
   if (ds_remove(path) != 0)
   {
-    ds_remove(tmp);  // original still in place
+    ds_remove(tmp);  // оригінал лишається на місці
     append(out_action, out_action_sz, "failed:replace");
     return -1;
   }
   if (ds_rename(tmp, path) != 0)
   {
-    // original gone, rename failed: keep the cured copy as <file>.docscan-tmp
+    // оригіналу вже немає, а rename не вдався: вилікувана копія лишається як <file>.docscan-tmp
     append(out_action, out_action_sz, "failed:replace");
     return -1;
   }
@@ -674,12 +918,20 @@ int docscan_disarm_apply(const char* path, const char* backup_dir, int kind, con
   return 0;
 }
 
+// Усе в одному процесі: прочитати файл, docscan_disarm_plan, docscan_disarm_apply. Резервні копії -- у
+// info->backup_dir. 0 -- успіх або нічого робити (info відсутній / модуль не запускався), -1 -- помилка.
 int docscan_disarm(const char* path, const docscan_disarm_info* info,
                    char* out_action, size_t out_action_sz)
 {
-  if (out_action && out_action_sz)
+  if (
+    out_action
+    && out_action_sz
+  )
     out_action[0] = 0;
-  if (!info || !info->present)
+  if (
+    !info
+    || !info->present
+  )
     return 0;
 
   unsigned char* data = NULL;

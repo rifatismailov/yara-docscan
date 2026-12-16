@@ -131,7 +131,7 @@ DocScan на ПК — це **три служби Windows** і **одна тек�
 |---|---|---|
 | **DocScanWatcher** (ядро) | `watcher\docscan-watcher.exe` + `bin\yara64.exe` + `rules\` | стежить за теками, сканує, знешкоджує, карантин, списки, скани на вимогу і флешки. Працює і без двох інших |
 | **DocScanUpdater** | `updater\docscan-updater.exe` | ставить підписані оновлення програми, правил і списків організації; відкат, якщо нове не стартувало |
-| **DocScanWeb** | `web\docscan-web.exe` | інтерфейс адміна на `https://127.0.0.1:8741/`: стан, знахідки, налаштування, карантин, скани. Сам нічого не сканує |
+| **DocScanWeb** | `web\docscan-web.exe` | інтерфейс адміна на `https://docscan.localhost/` (запасна адреса `https://127.0.0.1:8741/`): стан, знахідки, налаштування, карантин, скани. Сам нічого не сканує |
 
 **Як вони спілкуються.** Не напряму, а через файли в `C:\ProgramData\DocScan`. Доступ до теки мають лише SYSTEM і
 адміністратори. Один і той самий файл може писати одна служба і читати інша:
@@ -1292,7 +1292,20 @@ docscan-updater.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program File
 ## Веб-інтерфейс DocScanWeb
 
 **`docscan-web.exe`** — служба Windows `DocScanWeb` від імені SYSTEM. Це веб-інтерфейс адміністратора **на самому ПК**:
-`https://127.0.0.1:8741/`. Слухає лише loopback, тож з інших машин він недоступний.
+`https://docscan.localhost/`. Слухає лише loopback, тож з інших машин він недоступний.
+
+**Адреса `docscan.localhost`.**
+- **Без hosts і DNS:** зона `.localhost` зарезервована (RFC 6761). Chrome, Edge і Firefox самі відкривають `*.localhost`
+  на 127.0.0.1, тому файл hosts не змінюється, і в мережу це ім'я не піде. Сам Windows (PowerShell, `curl`) таке ім'я
+  не розв'язує: там працює запасна адреса.
+- **Порт 443 (адреса без номера порту):** служба займає `127.0.0.1:443` (`-NameListen`), якщо він вільний.
+  Інсталятор його не бере, якщо на ПК є IIS / RD Web Access (служба `W3SVC`), якщо порт уже хтось слухає, або з
+  `-NoWeb443`. Якщо 443 зайнятий під час старту, у `web.log` буде WARN, а адреса стане `https://docscan.localhost:8741/`.
+- **Справжня адреса:** служба пише її в `web\url.txt` під час старту, інсталятор показує саме її.
+- **Запасна адреса `https://127.0.0.1:8741/`** працює завжди.
+- **Сертифікат** виданий на `docscan.localhost`, `localhost`, `127.0.0.1` і `::1`. Старий сертифікат без імені
+  `docscan.localhost` перевипускається під час оновлення.
+- **Перевірка Host (захист від DNS rebinding):** лише ці імена і лише з портом, на який прийшло з'єднання.
 
 Головне правило: **веб нічого не сканує і не лікує сам**. Він показує стан, а дії адміна перетворює на файли в
 `C:\ProgramData\DocScan`, які потім виконують watcher і updater. Кожна дія записується в аудит.
@@ -1302,14 +1315,14 @@ docscan-updater.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program File
 ### Як служба запускається
 
 ```
-docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\DocScan" -Listen 127.0.0.1:8741
+docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\DocScan" -Listen 127.0.0.1:8741 -NameListen=127.0.0.1:443
 ```
 
 **Що робить `install.ps1` перед стартом служби:**
 
 | Команда | Що робить |
 |---|---|
-| `docscan-web.exe -InitTLS` | створює сертифікат і ключ (`web\cert.pem`, `key.pem`, `cert.cer`); інсталятор робить сертифікат довіреним у Windows (лише 127.0.0.1 / localhost, не CA) |
+| `docscan-web.exe -InitTLS` | створює сертифікат і ключ (`web\cert.pem`, `key.pem`, `cert.cer`); інсталятор робить сертифікат довіреним у Windows (лише docscan.localhost / localhost / 127.0.0.1, не CA) |
 | `docscan-web.exe -InitAuth` | якщо пароля ще немає — тимчасовий пароль admin (діє 24 год) у `web\initial-password.txt` |
 | `docscan-web -ResetPassword` | вручну, від адміністратора: новий тимчасовий пароль (запис аудиту `password-reset`). Команди `docscan-web`, `docscan-watcher`, `docscan-updater` — у системному `PATH` (інсталятор додає теки `watcher`, `web`, `updater`; видалення прибирає) |
 

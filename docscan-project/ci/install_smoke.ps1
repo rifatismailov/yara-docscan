@@ -147,6 +147,20 @@ else {
       if (Test-Path "$webDir\initial-password.txt") { Fail "web: initial-password.txt still there after the password change" }
       if (-not (Select-String -Path $results -Pattern '"action":"password-changed"' -Quiet)) { Fail "web: no audit record for Wazuh" }
       "web: https://127.0.0.1:8741 trusted HTTPS, sign-in, forced password change, audit record - ok"
+      # https://docscan.localhost: the certificate has the name; url.txt = the real address; on 443 (when the service
+      # got it) the name answers. HttpWebRequest: Host = docscan.localhost over 127.0.0.1 (Windows itself does not
+      # resolve *.localhost, browsers do)
+      if (-not (@($wc[0].DnsNameList | % { "$_" }) -contains "docscan.localhost")) { Fail "web: the certificate has no name docscan.localhost" }
+      $wu = (Get-Content "$webDir\url.txt" -EA SilentlyContinue | Select-Object -First 1)
+      if ("$wu".Trim() -notmatch '^https://docscan\.localhost(:8741)?/$') { Fail "web: url.txt '$wu' (expected https://docscan.localhost[:8741]/)" }
+      foreach ($port in @(8741) + $(if ("$wu".Trim() -eq "https://docscan.localhost/") { 443 } else { @() })) {
+        $q = [Net.HttpWebRequest]::Create("https://127.0.0.1:$port/login")
+        $q.Host = $(if ($port -eq 443) { "docscan.localhost" } else { "docscan.localhost:$port" })
+        $q.Timeout = 15000
+        $qr = $q.GetResponse(); $qc = [int]$qr.StatusCode; $qr.Close()
+        if ($qc -ne 200) { Fail "web: Host docscan.localhost on port ${port}: $qc" }
+      }
+      "web: $("$wu".Trim()) - certificate name, Host docscan.localhost - ok"
     } catch { Fail "web: $($_.Exception.Message)" }
   }
 }
