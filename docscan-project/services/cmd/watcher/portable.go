@@ -40,7 +40,6 @@ import (
 	"time"
 
 	"docscan/services/pkg/dsenc"
-	"docscan/services/pkg/osname"
 )
 
 // portableMode — docscan.exe (портативна тека) або явний -Portable.
@@ -170,7 +169,7 @@ func portableMain(args []string, out io.Writer) int {
 	if a, err := filepath.Abs(root); err == nil {
 		root = a
 	}
-	yara := filepath.Join(root, "bin", osname.Yara())
+	yara := filepath.Join(root, "bin", "yara64.exe")
 	rules := filepath.Join(root, "rules", "docscan-index.yar")
 	for _, p := range []string{yara, rules} {
 		if !isFile(p) {

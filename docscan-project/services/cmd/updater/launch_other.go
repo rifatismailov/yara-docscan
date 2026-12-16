@@ -4,8 +4,8 @@ package main
 
 import "fmt"
 
-// programUpdates — оновлення самої програми: пакет релізу (install.ps1) — лише для Windows. На macOS / Linux updater
-// оновлює правила і винятки; програму — новим пакетом вручну (deploy/macos/install-macos.sh).
+// programUpdates — оновлення самої програми (пакет релізу, install.ps1) — лише на Windows; DocScan — продукт лише
+// для Windows, цей файл — щоб код збирався і тести йшли на Mac / Linux.
 const programUpdates = false
 
 // поза Windows інсталятора немає (тут — щоб збирались тести)

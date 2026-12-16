@@ -5,8 +5,6 @@ package main
 
 import (
 	"path/filepath"
-
-	"docscan/services/pkg/osname"
 )
 
 type paths struct {
@@ -53,5 +51,5 @@ func (p paths) listFile(local bool) string {
 func (p paths) programVersion() string { return filepath.Join(p.install, "VERSION.txt") }
 func (p paths) rulesDir() string       { return filepath.Join(p.install, "rules") }
 func (p paths) updaterExe() string {
-	return filepath.Join(p.install, "updater", osname.Exe("docscan-updater"))
+	return filepath.Join(p.install, "updater", "docscan-updater.exe")
 }

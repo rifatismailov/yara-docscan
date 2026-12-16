@@ -162,7 +162,7 @@ func serve(p paths, listen, nameListen string, stop <-chan os.Signal) int {
 			u = webURL(p2)
 		}
 	}
-	// адреса, на якій веб справді працює (install.ps1 / install-macos.sh показують її)
+	// адреса, на якій веб справді працює (install.ps1 показує її)
 	writeFileAtomic(p.webURL(), []byte(u+"\r\n"), 0o644)
 	lg.Log("INFO", "start: %s (also https://%s/)", u, listen)
 	s.purgeTempPassword(time.Now())
