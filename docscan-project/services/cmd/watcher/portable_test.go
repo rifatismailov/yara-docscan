@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"docscan/services/pkg/drives"
-	"docscan/services/pkg/osname"
 )
 
 func TestPortableMode(t *testing.T) {
@@ -53,7 +52,7 @@ func TestPortableScan(t *testing.T) {
 	root := filepath.Join(top, "DocScan")
 	os.MkdirAll(filepath.Join(root, "bin"), 0o755)
 	os.MkdirAll(filepath.Join(root, "rules"), 0o755)
-	os.WriteFile(filepath.Join(root, "bin", osname.Yara()), []byte(fakeYara), 0o755)
+	os.WriteFile(filepath.Join(root, "bin", "yara64.exe"), []byte(fakeYara), 0o755)
 	os.WriteFile(filepath.Join(root, "rules", "docscan-index.yar"), []byte("rule x { condition: false }"), 0o644)
 	os.WriteFile(filepath.Join(root, "rules", "inside.docx"), []byte("EVIL"), 0o644) // in the DocScan folder: skipped
 	docs := filepath.Join(top, "docs")

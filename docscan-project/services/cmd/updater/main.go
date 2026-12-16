@@ -187,7 +187,7 @@ func (u *Updater) tick(now time.Time, once bool) time.Duration {
 		return every
 	}
 	wait := every + jitter
-	if programUpdates { // macOS / Linux: лише правила і винятки (launch_other.go)
+	if programUpdates { // Windows: спершу оновлення самої програми; поза Windows — лише правила і винятки
 		r := &Request{}
 		o := u.check(r, false, now)
 		src, _ := u.base(r)

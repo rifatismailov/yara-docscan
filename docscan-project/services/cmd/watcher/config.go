@@ -3,7 +3,6 @@ package main
 // Опис: docscan-project/DOCSCAN.md#watcher — параметри служби watcher і їхні значення за замовчуванням.
 
 import (
-	"docscan/services/pkg/osname"
 	"flag"
 	"fmt"
 	"os"
@@ -204,7 +203,7 @@ func parseConfig(args []string) (*Config, error) {
 		c.Yara = filepath.Join(c.Base, `yara\windows\vs2019\Release\yara64.exe`)
 	}
 	if c.Yarac == "" {
-		c.Yarac = filepath.Join(filepath.Dir(c.Yara), osname.Yarac())
+		c.Yarac = filepath.Join(filepath.Dir(c.Yara), "yarac64.exe")
 	}
 	if c.Rules == "" {
 		c.Rules = filepath.Join(c.Base, `yara\docscan-project\rules\docscan-index.yar`)

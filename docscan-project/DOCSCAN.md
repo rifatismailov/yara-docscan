@@ -113,7 +113,7 @@ Vendor-правила YARA містять рядки зі шкідливих з�
   був відкритим текстом на диску. Цілісність правил — підпис ed25519 пакета.
 - **Оновлення зі старої версії**: `docscan-updater -EncryptOld -InstallDir <..> -DataDir <..>` шифрує на місці
   старі відкриті правила, `rules.prev`, кеш пакетів, карантин і макроси, видаляє відкритий `rules.yarc`
-  (`install.ps1` крок 4f, `install-macos.sh`); watcher при старті теж дошифровує карантин і макроси. Лише після
+  (`install.ps1` крок 4f); watcher при старті теж дошифровує карантин і макроси. Лише після
   успішного шифрування `install.ps1` прибирає винятки Defender, які додавала стара версія.
 - Збірка без OpenSSL (fuzz) зашифрованого не читає й не пише.
 
@@ -1074,7 +1074,7 @@ flowchart TD
 **Великі файли** (понад `-MaxSizeMB`) не скануються (`SKIPPED`); виняток за `path` / `lnk_target` до них
 застосовується (`INFO`), за `sha256` — ні: такі файли не хешуються.
 
-**Перехід з v1.0.10 і старіших.** `install.ps1` / `install-macos.sh` і DocScanUpdater видаляють старі
+**Перехід з v1.0.10 і старіших.** `install.ps1` і DocScanUpdater видаляють старі
 `blacklist.json`, `blacklist.local.json` (+ `.sig`, `.prev`). Параметри `-Blacklist` / `-NoBlacklist` інсталятора і
 `-Blacklist` watcher-а приймаються й ігноруються (стара команда служби запускається до переустановлення), поля
 `blacklist_paused_*` у `settings.json` — теж. `docscan-updater -CheckList black` / `-SignList -Kind black` —
@@ -1679,32 +1679,14 @@ E:\DocScan\docscan.exe -Decrypt <файл з quarantine\ або macros\> -Out <�
 
 Правило проєкту: **реліз лише після зеленого бойового тесту** (етап 3 конвеєра: комбат на Win10 і Ubuntu).
 
-<a id="macos"></a>
+<a id="os"></a>
 
-### macOS (у роботі)
+### Лише Windows
 
-Один код для всіх ОС: частини, що залежать від ОС, — окремі файли з тегами збирання Go (`*_windows.go`,
-`*_darwin.go`, `*_unix.go`), імена програм — `pkg/osname` (`yara64.exe` / `yara`). Що вже є для Mac:
-
-| Частина | macOS | Windows для порівняння |
-|---|---|---|
-| стеження за файлами | `watcher/fs_darwin.go` + `fsevents_darwin.c`: FSEvents (cgo, CoreServices), один рекурсивний потік на теку, події по файлах; втрачені події → перепрохід тек | ReadDirectoryChangesW |
-| служби | launchd LaunchDaemon `/Library/LaunchDaemons/ua.docscan.{watcher,web,updater}.plist` (root, `RunAtLoad`, `KeepAlive`, `ProcessType=Background`, `LowPriorityIO`); зупинка — SIGTERM | служби Windows |
-| установка / видалення | `deploy/macos/install-macos.sh`, `uninstall-macos.sh [--purge]` (програма `/Library/DocScan`, дані `/Library/Application Support/DocScan`, 700, root) | `install.ps1` / `uninstall.ps1` |
-| пакет | `deploy/macos/build_package_macos.sh` → `DocScan-<версія>-macos-<arch>.tar.gz` і `.pkg` (без підпису Apple); `yara` / `yarac` з `libyara` і OpenSSL у `lib/` (`@executable_path/../lib`), підпис ad-hoc | `build_package.ps1` |
-| веб | той самий; сертифікат — у System keychain (`security add-trusted-cert`) | Root store |
-| Wazuh | `/Library/Ossec/etc/ossec.conf`: ті самі два `<localfile>` json між маркерами `<!-- DocScan begin/end -->` | `ossec.conf` агента |
-
-Установка без Apple Developer ID: `curl -fsSL …/install-macos.sh | sudo bash` (curl не ставить позначку карантину —
-Gatekeeper не втручається) або `.pkg` подвійним кліком (один раз «Open Anyway» у Privacy & Security; або
-`sudo installer -pkg … -target /`). **Full Disk Access** (`docscan-watcher`, `bin/yara`) — вручну в System Settings →
-Privacy & Security, без нього не читаються Desktop / Documents / Downloads; масово — лише профілем MDM, а він
-потребує підпису Developer ID. Перевірка без root: `install-macos.sh --user --prefix <тека> --watch <тека>` — усе в
-тестовій теці, служби — агенти launchd цього користувача.
-
-Ще немає: пакет у релізі й крок macOS у CI, пісочниця `yara` на Mac, виявлення відсутнього Full Disk Access,
-типові розширення Mac (`.app`, `.command`, `.pkg`, `.dmg`), Intel (зараз arm64), підпис і нотаризація. Linux: поки
-опитування (`fs_poll.go`), далі fanotify / inotify, systemd.
+DocScan як агент (watcher, web, updater, інсталятор, Wazuh) — **тільки для Windows** (рішення керівництва 2026-12-16:
+інші ОС потребують окремого стеження за файлами). Файли `*_other.go` у `services/` — заглушки, щоб Go-код збирався і
+тести йшли на Mac / Linux; живого стеження за теками там немає. `yara` з модулем docscan і далі збирається й
+тестується на macOS / Linux у CI (код модуля переносний).
 
 ---
 
