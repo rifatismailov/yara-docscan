@@ -43,9 +43,12 @@
 #      only releases signed by the DocScan CI, never an older version, and rolls back when the new one does not start.
 #   9) the web interface "DocScan Web" (DocScanWeb, web\docscan-web.exe): https://docscan.localhost/ (port 443 when free:
 #      no IIS / RD Web, nothing else listening; -NoWeb443 - never) and always https://127.0.0.1:<-WebPort 8741>/, HTTPS with
-#      a certificate made here and trusted by Windows (only docscan.localhost / 127.0.0.1 / localhost, not a CA), user admin with a
-#      generated temporary password in <DataDir>\web\initial-password.txt (Administrators only; NOT printed - installer
-#      output ends up in GPO / RMM logs), valid 24 h or until the first sign-in. -NoWeb - none.
+#      a certificate made here and trusted by Windows (only docscan.localhost / 127.0.0.1 / localhost, not a CA; it lives
+#      in the computer's certificate store Cert:\LocalMachine\My, its key in CNG and NOT exportable). Sign-in: only an
+#      administrator of this PC and only from the Windows session of that administrator (the browser runs as that
+#      account, and that account's Windows password is typed); Windows checks the password, DocScan keeps none.
+#      Dangerous actions ask for the Windows password again.
+#      -NoWeb - none.
 # Running it again = update (the previous rules are kept in rules.prev\). The parameters of every install are kept in
 # <DataDir>\install.json: -Reuse repeats them (the updater runs install.ps1 -Reuse -ResultFile <json>, so the PC keeps
 # its mode: -DetectOnly, -WatchPath, -Workers, ...). The installed package stays in <DataDir>\update\packages\<version>
@@ -700,14 +703,13 @@ if ((Test-Path -LiteralPath $updExe) -and ($updMode -ne "off" -or $listsUrlNow))
   Stop-Service -Name $UpdSvc -Force -EA SilentlyContinue; sc.exe delete $UpdSvc | Out-Null
 }
 
-# --- 9. web interface (DocScanWeb): https://docscan.localhost/ (443) or :<WebPort>, HTTPS + admin password ---
+# --- 9. web interface (DocScanWeb): https://docscan.localhost/ (443) or :<WebPort>, HTTPS + Windows accounts ---
 # docscan.localhost: the .localhost zone is reserved (RFC 6761), Chrome / Edge / Firefox open it on 127.0.0.1 by
 # themselves - no hosts file, no DNS. https://127.0.0.1:<WebPort>/ always works too (this script checks that one).
 $webExe = "$InstallDir\web\docscan-web.exe"
 $webDir = "$DataDir\web"
 $webProbe = "https://127.0.0.1:$WebPort/"
 $webUrl = "https://docscan.localhost:$WebPort/"
-$webPw = ""
 $webOn = $false
 if (-not $NoWeb -and (Test-Path -LiteralPath $webExe)) {
   # a broken web interface must not fail the install (the updater would roll back the protection): warning only
@@ -715,12 +717,15 @@ if (-not $NoWeb -and (Test-Path -LiteralPath $webExe)) {
     Step "web interface '$WebSvc' (https://docscan.localhost/, $webProbe)"
     if ($WebPort -lt 1 -or $WebPort -gt 65535) { throw "-WebPort ${WebPort}: expected 1..65535" }
     New-Item -ItemType Directory -Force $webDir | Out-Null
-    # the key and the password hash: SYSTEM and Administrators only (no inheritance from ProgramData: Users can read there)
+    # SYSTEM and Administrators only (no inheritance from ProgramData: Users can read there)
     icacls $webDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
     if ($LASTEXITCODE) { throw "icacls $webDir failed" }
     $o = @(& $webExe -InitTLS -DataDir $DataDir 2>&1 | % { "$_" })
     if ($LASTEXITCODE -or ($o[-1] -notmatch '^cert (.+) ([0-9A-F]{40}) (new|kept)$')) { throw "certificate: $($o -join ' ')" }
     $thumb = $Matches[2]
+    # the key is in the computer's certificate store now (CNG, not exportable): the files of the versions before
+    # 2026-12 go (docscan-web -InitTLS removes key.pem / cert.pem itself, the old own password too)
+    foreach ($old in "auth.json", "initial-password.txt", "key.pem", "cert.pem") { Remove-Item -LiteralPath "$webDir\$old" -Force -EA SilentlyContinue }
     # the certificate becomes trusted (no browser warning); only for 127.0.0.1 / localhost and not a CA.
     # Older copies of OUR certificate (same CN) are removed from Root
     Get-ChildItem Cert:\LocalMachine\Root | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" -and $_.Thumbprint -ne $thumb } | Remove-Item -EA SilentlyContinue
@@ -736,9 +741,6 @@ if (-not $NoWeb -and (Test-Path -LiteralPath $webExe)) {
     elseif (Get-NetTCPConnection -LocalPort 443 -State Listen -EA SilentlyContinue) { $why443 = "port 443 is busy" }
     $nameListen = if ($why443) { "" } else { "127.0.0.1:443" }
     if ($why443) { Write-Host "  https://docscan.localhost/ without a port: off ($why443) - https://docscan.localhost:$WebPort/" }
-    $o = @(& $webExe -InitAuth -DataDir $DataDir -Listen "127.0.0.1:$WebPort" 2>&1 | % { "$_" })
-    if ($LASTEXITCODE) { throw "password: $($o -join ' ')" }
-    if ($o[-1] -match '^password (\S+)$') { $webPw = $Matches[1] }
     $wbin = '"' + $webExe + '" -DataDir "' + $DataDir.TrimEnd('\') + '" -InstallDir "' + $InstallDir.TrimEnd('\') + '" -Listen 127.0.0.1:' + $WebPort + ' -NameListen=' + $nameListen
     $wdesc = "DocScan: web interface of this PC ($webUrl)"
     if (Get-Service -Name $WebSvc -EA SilentlyContinue) {
@@ -771,9 +773,10 @@ if (-not $NoWeb -and (Test-Path -LiteralPath $webExe)) {
   Step "web interface off$(if ($NoWeb) { ' (-NoWeb)' } else { ' (not in this package)' }): service $WebSvc removed"
   Stop-Service -Name $WebSvc -Force -EA SilentlyContinue; sc.exe delete $WebSvc | Out-Null
   Get-ChildItem Cert:\LocalMachine\Root | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" } | Remove-Item -EA SilentlyContinue
+  Get-ChildItem Cert:\LocalMachine\My | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" } | Remove-Item -DeleteKey -EA SilentlyContinue
 }
 
-# --- 10. the DocScan commands in the machine PATH: docscan-web -ResetPassword, docscan-watcher -ScanPath E:\,
+# --- 10. the DocScan commands in the machine PATH: docscan-web -InitTLS, docscan-watcher -ScanPath E:\,
 # docscan-updater -Once from any new console. Only the folders with one exe each - not bin\ (vcruntime140.dll there
 # must not leak into other programs' DLL search). The folders are under Program Files: only Administrators can write.
 # (-Path, not -LiteralPath: "*.exe" is a wildcard here)
@@ -811,11 +814,7 @@ Write-Host ("  exceptions: " + $(if (Test-Path -LiteralPath $whiteFile) { $white
 Write-Host ("  updates:    " + $(if ((Test-Path -LiteralPath $updExe) -and ($updMode -ne "off" -or $listsUrlNow)) { "service $UpdSvc, mode $updMode ($updCfg); records: $DataDir\results\docscan-updates.json" } else { "off" }))
 Write-Host "  commands:   docscan-watcher, docscan-web, docscan-updater (in PATH; open a new console)"
 if ($webOn) {
-  Write-Host "  web:        $webUrl  (user admin; also $webProbe)"
-  if ($webPw) {
-    # the password itself is NOT printed: an installer run by GPO / RMM / Wazuh keeps its output in the logs of that tool
-    Write-Host "              temporary password: in $webDir\initial-password.txt (Administrators only), valid 24 h;" -ForegroundColor Yellow
-    Write-Host "              DocScan asks for a new one at the first sign-in and deletes the file (expired: docscan-web -ResetPassword)"
-  } else { Write-Host "              password unchanged (forgot it: docscan-web -ResetPassword, as administrator)" }
+  Write-Host "  web:        $webUrl  (also $webProbe)"
+  Write-Host "              sign-in: an administrator of this PC, from that administrator's Windows session (Windows password)"
 } else { Write-Host "  web:        off$(if ($NoWeb) { ' (-NoWeb)' })" }
 Write-Host "  uninstall:  powershell -ExecutionPolicy Bypass -File '$InstallDir\uninstall.ps1'"

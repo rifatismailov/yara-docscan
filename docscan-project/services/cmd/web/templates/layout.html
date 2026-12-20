@@ -5,7 +5,6 @@
 <aside class="side">
   <a class="brand" href="/"><span class="hex">⬡</span> DOCSCAN<b>//WEB</b></a>
   <div class="ver">{{.Host}}</div>
-  {{if not .MustChange}}
   <nav class="menu">
     <div class="grp">огляд</div>
     <a href="/" {{if eq .Path "/"}}class="on"{{end}}>▣ Стан</a>
@@ -19,9 +18,8 @@
     <a href="/quarantine" {{if hasPrefix .Path "/quarantine"}}class="on"{{end}}>☣ Карантин</a>
     <a href="/updates" {{if hasPrefix .Path "/updates"}}class="on"{{end}}>⟳ Оновлення</a>
   </nav>
-  {{end}}
   <div class="me">
-    <a class="who" href="/password" title="Змінити пароль"><span class="av">A</span><span>admin<small>змінити пароль</small></span></a>
+    <span class="who" title="обліковий запис Windows"><span class="av">◉</span><span>{{.User}}<small>обліковий запис Windows</small></span></span>
     <form method="post" action="/logout">{{template "csrf" .}}<button class="small" title="Вийти">⏻</button></form>
   </div>
 </aside>
@@ -38,3 +36,6 @@
 </body></html>{{end}}
 
 {{define "csrf"}}<input type="hidden" name="csrf" value="{{.CSRF}}">{{end}}
+{{/* пароль Windows ще раз — для дій, що послаблюють захист або знищують дані (auth.go: confirmRoutes) */}}
+{{define "confirmpw"}}<label class="lbl">ваш пароль Windows (підтвердження дії) <input type="password" name="confirm_pw" required autocomplete="current-password"></label>{{end}}
+{{define "confirmpw_small"}}<input type="password" name="confirm_pw" required autocomplete="current-password" placeholder="пароль Windows" title="ваш пароль Windows (підтвердження дії)" size="14">{{end}}

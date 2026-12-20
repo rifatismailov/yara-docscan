@@ -60,7 +60,7 @@ func TestExceptionAndRestore(t *testing.T) {
 		t.Fatal("only the copy with the same sha256 must leave the quarantine")
 	}
 	l, err := readList(p.listFile(true))
-	if err != nil || len(l.Entries) != 1 || l.Entries[0].SHA256 != sha || l.Entries[0].By != "admin" {
+	if err != nil || len(l.Entries) != 1 || l.Entries[0].SHA256 != sha || l.Entries[0].By != testAccount {
 		t.Fatalf("local white list: %+v %v", l, err)
 	}
 	auditHas(t, p, "local-white-added")

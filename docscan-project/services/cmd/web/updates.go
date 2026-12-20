@@ -182,7 +182,7 @@ func (s *server) updates(q *req) {
 		return
 	}
 	markWeb(s.p.updaterJSON())
-	s.audit(q.r, AdminUser, "updater-config", ch)
+	s.audit(q.r, q.user(), "updater-config", ch)
 	s.back(q, "/updates", "збережено (попередній файл — updater.json.bak); служба DocScanUpdater застосує його за пів хвилини")
 }
 
@@ -196,7 +196,7 @@ func (s *server) updatesCheck(q *req) {
 		s.render(q, "updates", "Оновлення", err)
 		return
 	}
-	s.audit(q.r, AdminUser, "update-check-now", "")
+	s.audit(q.r, q.user(), "update-check-now", "")
 	s.back(q, "/", "служба DocScanUpdater перевірить програму, правила і списки протягом пів хвилини — результат у таблиці «Оновлення» нижче")
 }
 

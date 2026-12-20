@@ -1,8 +1,8 @@
 package main
 
-// HTTP: заголовки безпеки, перевірка Host (лише 127.0.0.1:<порт> / localhost:<порт> — від DNS rebinding), сесія
-// (cookie Secure; HttpOnly; SameSite=Strict), CSRF-токен у кожній формі POST, дії по одній (м'ютекс), маршрути і
-// вивід сторінок. Опис: docscan-project/DOCSCAN.md#web.
+// HTTP: заголовки безпеки, перевірка Host (лише наші імена на порту з'єднання — від DNS rebinding), сесія
+// (cookie Secure; HttpOnly; SameSite=Strict), CSRF-токен у кожній формі POST, пароль Windows ще раз для небезпечних
+// дій (auth.go: needsConfirm), дії по одній (м'ютекс), маршрути і вивід сторінок. Опис: docscan-project/DOCSCAN.md#web.
 
 import (
 	"crypto/subtle"
@@ -30,7 +30,10 @@ type server struct {
 	tpl    *template.Template
 	ss     *sessions
 	lim    *limiter
-	mu     sync.Mutex // дії (POST) по одній
+	acc    accounts // перевірка облікових записів Windows (тести підставляють свою)
+	// owner — під ким працює браузер з'єднання (адреса клієнта, порт вебу) і чи це адміністратор (connOwner)
+	owner func(remote string, port int) (account string, admin bool)
+	mu    sync.Mutex // дії (POST) по одній
 	// checkCfg — перевірка updater.json (за замовчуванням docscan-updater -CheckConfig; тести підміняють)
 	checkCfg func(file string) error
 }
@@ -40,11 +43,8 @@ func newServer(p paths, listen string, lg *logger) (*server, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := readAuth(p); err != nil {
-		return nil, fmt.Errorf("no admin password: %v (install.ps1 creates it: docscan-web.exe -InitAuth)", err)
-	}
 	host, _ := os.Hostname()
-	s := &server{p: p, listen: listen, port: port, host: host, log: lg, ss: &sessions{m: map[string]*session{}}, lim: &limiter{}}
+	s := &server{p: p, listen: listen, port: port, host: host, log: lg, ss: &sessions{m: map[string]*session{}}, lim: &limiter{}, acc: newAccounts(), owner: connOwner}
 	s.tpl, err = template.New("").Funcs(funcs).ParseFS(assets, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -95,7 +95,6 @@ var routes = map[string]func(*server, *req){
 	"/quarantine/delete":  (*server).quarantineDelete,
 	"/updates":            (*server).updates,
 	"/updates/check":      (*server).updatesCheck,
-	"/password":           (*server).password,
 	"/logout":             (*server).logout,
 }
 
@@ -160,6 +159,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
 		return
 	}
+	// сесія — лише з того самого облікового запису Windows (cookie, взяту з іншого сеансу, не приймаємо)
+	if owner, _ := s.ownerOf(r); !strings.EqualFold(owner, ss.account) {
+		s.audit(r, ss.account, "session-refused", "the session of "+ss.account+" used from the Windows session of "+orNone(owner))
+		http.Error(w, "ця сесія належить іншому обліковому запису Windows — увійдіть знову", http.StatusForbidden)
+		return
+	}
 	if r.Method == http.MethodPost {
 		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 		if err := r.ParseForm(); err != nil {
@@ -173,17 +178,18 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 	}
-	// тимчасовий пароль: спершу новий
-	if ss.mustChange && r.URL.Path != "/password" && r.URL.Path != "/logout" {
-		http.Redirect(w, r, "/password", http.StatusSeeOther)
-		return
-	}
 	h := routes[r.URL.Path]
 	if h == nil {
 		http.NotFound(w, r)
 		return
 	}
-	h(s, &req{w: w, r: r, tok: tok, ss: ss})
+	q := &req{w: w, r: r, tok: tok, ss: ss}
+	if r.Method == http.MethodPost {
+		if back, need := needsConfirm(r); need && !s.confirm(q, back) {
+			return
+		}
+	}
+	h(s, q)
 }
 
 type req struct {
@@ -193,11 +199,19 @@ type req struct {
 	ss  *session
 }
 
+// user — хто увійшов (ПК\user), для аудиту і списків.
+func (q *req) user() string {
+	if q.ss == nil {
+		return ""
+	}
+	return q.ss.account
+}
+
 // page — спільні дані сторінки.
 type page struct {
 	Title, Path, CSRF, Flash, Error, Host string
-	MustChange                            bool
-	Refresh                               int // с: сторінка оновлюється сама (іде скан)
+	User                                  string // ПК\user, хто увійшов
+	Refresh                               int    // с: сторінка оновлюється сама (іде скан)
 	Now                                   time.Time
 	Data                                  any
 }
@@ -216,9 +230,14 @@ func (s *server) renderErr(q *req, name, title string, data any, e error) {
 	p := page{Title: title, Path: q.r.URL.Path, Flash: q.r.FormValue("flash"), Host: s.host, Now: time.Now(), Data: data}
 	if e != nil {
 		p.Error = e.Error()
+	} else {
+		// після відмови в дії (redirect, auth.go: confirm); лише наші повідомлення — не довільний текст з посилання
+		if m := q.r.FormValue("err"); strings.HasPrefix(m, "не виконано: ") {
+			p.Error = m
+		}
 	}
 	if q.ss != nil {
-		p.CSRF, p.MustChange = q.ss.csrf, q.ss.mustChange
+		p.CSRF, p.User = q.ss.csrf, q.ss.account
 	}
 	if rf, ok := data.(interface{ refresh() int }); ok {
 		p.Refresh = rf.refresh()

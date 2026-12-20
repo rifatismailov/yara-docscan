@@ -1,18 +1,20 @@
 package main
 
-// Сертифікат HTTPS для 127.0.0.1: самопідписаний, НЕ CA (не може підписати інші сертифікати), лише для 127.0.0.1 /
-// ::1 / localhost / docscan.localhost (WebName). install.ps1 кладе його публічну частину (cert.cer) у довірені кореневі Windows
-// (Cert:\LocalMachine\Root), щоб браузер не попереджав; uninstall.ps1 прибирає.
+// Сертифікат HTTPS вебу: самопідписаний, НЕ CA (не може підписати інші сертифікати), лише для docscan.localhost
+// (WebName) / localhost / 127.0.0.1 / ::1. Де живуть сертифікат і ключ:
+//   - Windows (cert_windows.go): сховище сертифікатів комп'ютера (Cert:\LocalMachine\My), ключ — CNG (Microsoft
+//     Software Key Storage Provider) без права експорту: файлом не лежить і не копіюється;
+//   - не Windows (cert_files.go): файли cert.pem / key.pem — лише для тестів і розробки.
+// Публічна частина — завжди у web\cert.cer: install.ps1 кладе її в довірені кореневі Windows (Cert:\LocalMachine\Root),
+// щоб браузер не попереджав; uninstall.ps1 прибирає.
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
-	"encoding/pem"
 	"math/big"
 	"net"
 	"os"
@@ -20,7 +22,7 @@ import (
 	"time"
 )
 
-// CertCN — ім'я в сертифікаті (за ним install.ps1 / uninstall.ps1 знаходять старі копії в Root).
+// CertCN — ім'я в сертифікаті (за ним install.ps1 / uninstall.ps1 і cert_windows.go знаходять наші копії).
 const CertCN = "DocScan Web 127.0.0.1"
 
 const (
@@ -28,24 +30,25 @@ const (
 	certRenew = 90 * 24 * time.Hour // менше — новий сертифікат під час встановлення
 )
 
-// ensureCert — сертифікат є і дійсний ще certRenew — лишити; інакше новий. Повертає SHA-1 відбиток (як у Windows).
-func ensureCert(p paths, now time.Time) (thumb string, made bool, err error) {
-	if b, err := os.ReadFile(p.certPEM()); err == nil {
-		// сертифікат без імені WebName (до 2026-12) — новий, щоб https://docscan.localhost/ був довіреним
-		if c := parseCert(b); c != nil && c.NotAfter.Sub(now) > certRenew && fileExists(p.keyPEM()) && c.VerifyHostname(WebName) == nil {
-			if !fileExists(p.certDER()) {
-				os.WriteFile(p.certDER(), c.Raw, 0o644)
-			}
-			return thumbprint(c.Raw), false, nil
-		}
-	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return "", false, err
-	}
+// certStore — сховище сертифіката і ключа (cert_windows.go / cert_files.go).
+type certStore interface {
+	// ensure — сертифікат є і дійсний ще certRenew — лишити; інакше новий (старі наші — геть). Пише web\cert.cer.
+	// Повертає SHA-1 відбиток (як у Windows) і чи сертифікат новий.
+	ensure(p paths, now time.Time) (thumb string, made bool, err error)
+	// load — сертифікат з ключем для TLS.
+	load(p paths) (tls.Certificate, error)
+}
+
+// certs — сховище цієї ОС (тести Windows підставляють сховище поточного користувача).
+var certs = newCertStore()
+
+func ensureCert(p paths, now time.Time) (string, bool, error) { return certs.ensure(p, now) }
+
+// certTemplate — новий сертифікат вебу.
+func certTemplate(now time.Time) *x509.Certificate {
 	serial, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 127))
 	host, _ := os.Hostname()
-	tpl := &x509.Certificate{
+	return &x509.Certificate{
 		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: CertCN, Organization: []string{"DocScan"}, OrganizationalUnit: []string{host}},
 		NotBefore:             now.Add(-time.Hour),
@@ -57,45 +60,32 @@ func ensureCert(p paths, now time.Time) (thumb string, made bool, err error) {
 		DNSNames:              []string{WebName, "localhost"},
 		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
-	if err != nil {
-		return "", false, err
-	}
-	kb, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		return "", false, err
-	}
-	for _, f := range []struct {
-		path string
-		b    []byte
-		mode os.FileMode
-	}{
-		{p.keyPEM(), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600},
-		{p.certPEM(), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644},
-		{p.certDER(), der, 0o644},
-	} {
-		if err := writeFileAtomic(f.path, f.b, f.mode); err != nil {
-			return "", false, err
-		}
-	}
-	return thumbprint(der), true, nil
 }
 
-func parseCert(pemBytes []byte) *x509.Certificate {
-	if blk, _ := pem.Decode(pemBytes); blk != nil {
-		if c, err := x509.ParseCertificate(blk.Bytes); err == nil {
-			return c
-		}
-	}
-	return nil
+// certKeep — сертифікат можна лишити: дійсний ще certRenew і має ім'я WebName (сертифікати до 2026-12 — без нього).
+func certKeep(c *x509.Certificate, now time.Time) bool {
+	return c != nil && c.NotAfter.Sub(now) > certRenew && c.VerifyHostname(WebName) == nil
 }
 
-// certNotAfter — до коли дійсний сертифікат (PEM).
-func certNotAfter(b []byte) time.Time {
-	if c := parseCert(b); c != nil {
-		return c.NotAfter
+// writeCertDER — публічна частина для install.ps1 (довірені кореневі), якщо її ще немає або вона інша.
+func writeCertDER(p paths, der []byte) error {
+	if b, err := os.ReadFile(p.certDER()); err == nil && string(b) == string(der) {
+		return nil
 	}
-	return time.Time{}
+	return writeFileAtomic(p.certDER(), der, 0o644)
+}
+
+// certNotAfter — до коли дійсний сертифікат з web\cert.cer (нуль — немає або зламаний).
+func certNotAfter(p paths) time.Time {
+	b, err := os.ReadFile(p.certDER())
+	if err != nil {
+		return time.Time{}
+	}
+	c, err := x509.ParseCertificate(b)
+	if err != nil {
+		return time.Time{}
+	}
+	return c.NotAfter
 }
 
 func thumbprint(der []byte) string {

@@ -2,7 +2,6 @@
 {{with .Data}}
 <h1>Стан DocScan</h1>
 {{if .SettingsErr}}<p class="error">settings.json: {{.SettingsErr}}</p>{{end}}
-{{if .InitialPw}}<p class="warn">Файл initial-password.txt ще існує — <a href="/password">змініть пароль</a>.</p>{{end}}
 
 <div class="stats">
   <a class="stat {{if index .Counts "HIGH"}}bad{{else}}ok{{end}}" href="/detections?verdict=HIGH&days=1"><span>HIGH · 24 год</span><b>{{index .Counts "HIGH"}}</b><i>загрози</i></a>

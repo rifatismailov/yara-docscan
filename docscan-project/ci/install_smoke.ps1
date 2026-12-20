@@ -65,8 +65,24 @@ Copy-Item $bl "$env:ProgramData\DocScan\lists\blacklist.json"
 # the update config comes as one ready updater.json (-UpdateConfig, the way an organisation sets its mirror and keys)
 $ucfg = "$Work\updater-org.json"
 [IO.File]::WriteAllText($ucfg, (@{ mode = "marker"; lists = @{ url = $orgDir; public_keys = @($orgPub) } } | ConvertTo-Json -Depth 4))
+# web sign-in: only an administrator, only from that administrator's own Windows session. Two temporary local
+# accounts of this stand: docscan-sm-adm (Administrators: signs in from its own session - a scheduled task, UAC
+# filtered token like a browser) and docscan-sm-none (not an administrator: refused). Removed at the end.
+$smokePw = "Ds1!" + [guid]::NewGuid().ToString("N")
+$smokeNames = @("docscan-sm-adm", "docscan-sm-none")
+$smokeUsers = $smokeNames   # empty - not created (the web sign-in check then fails)
+# (New-LocalUser, not net user: net asks Y/N for a password over 14 characters and would hang under WinRM)
+function Remove-SmokeUsers { foreach ($n in $smokeNames) { Remove-LocalUser -Name $n -EA SilentlyContinue } }
+Remove-SmokeUsers
+try {
+  $sp = ConvertTo-SecureString $smokePw -AsPlainText -Force
+  foreach ($n in $smokeNames) { New-LocalUser -Name $n -Password $sp -Description "DocScan CI smoke test (temporary)" -PasswordNeverExpires -AccountNeverExpires -EA Stop | Out-Null }
+  # like real accounts: all in Users (New-LocalUser adds to no group), one also in Administrators (SIDs: any language)
+  foreach ($n in $smokeNames) { Add-LocalGroupMember -SID "S-1-5-32-545" -Member $n -EA Stop }
+  Add-LocalGroupMember -SID "S-1-5-32-544" -Member "docscan-sm-adm" -EA Stop
+} catch { "  temporary accounts: $($_.Exception.Message)"; $smokeUsers = @() }
 & powershell -NoProfile -ExecutionPolicy Bypass -Command "& '$Work\pkg\install.ps1' -WatchPath '$inbox' -NoWazuhConfig -DetectOnly -UpdateConfig '$ucfg' -Whitelist '$wl' -Blacklist '$bl'$(if ($Rules) { " -Rules '$Rules'" })" 2>&1 | % { "  $_" }
-if ($LASTEXITCODE) { "FAIL: install.ps1 exit $LASTEXITCODE"; exit 1 }
+if ($LASTEXITCODE) { Remove-SmokeUsers; "FAIL: install.ps1 exit $LASTEXITCODE"; exit 1 }
 # the watcher is the Windows service DocScanWatcher: automatic, LocalSystem, restart after a failure, the Go exe
 $sv = Get-CimInstance Win32_Service -Filter "Name='DocScanWatcher'"
 if (-not $sv) { Fail "no service DocScanWatcher" }
@@ -116,7 +132,8 @@ $wc = Get-Command docscan-web -EA SilentlyContinue
 if (-not $wc) { Fail "docscan-web is not found through PATH" } else { "PATH: docscan-watcher, docscan-web, docscan-updater - ok" }
 "audit: installer and service records - ok (" + (@($aud | % { ([regex]'"action":"([^"]+)"').Match($_).Groups[1].Value }) -join ", ") + ")"
 # the web interface: service DocScanWeb, a trusted certificate for 127.0.0.1 (no -SkipCertificateCheck: Windows must
-# trust it), the temporary password for Administrators only, sign-in -> forced password change, the audit record
+# trust it) in the computer's store with a key that cannot be exported, sign-in only as an administrator from the own
+# Windows session, the Windows password again for a dangerous action, the audit records
 $wsv = Get-CimInstance Win32_Service -Filter "Name='DocScanWeb'"
 $webDir = "$env:ProgramData\DocScan\web"
 if (-not $wsv) { Fail "no service DocScanWeb" }
@@ -129,24 +146,106 @@ else {
   $sids = @((Get-Acl $webDir).Access | % { try { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { "$($_.IdentityReference)" } } | Sort-Object -Unique)
   $other = @($sids | ? { $_ -ne "S-1-5-18" -and $_ -ne "S-1-5-32-544" })
   if ($other.Count) { Fail "web: $webDir is open to $($other -join ', ') (only SYSTEM and Administrators)" }
-  $pwLine = @(Get-Content "$webDir\initial-password.txt" -EA SilentlyContinue | ? { $_ -match '^password:\s+(\S+)' })
-  if (-not $pwLine) { Fail "web: no initial-password.txt with a password" }
+  # the certificate lives in the computer's store (My) with a CNG key that cannot be exported; no keys / passwords on disk
+  $mc = @(Get-ChildItem Cert:\LocalMachine\My | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" })
+  if ($mc.Count -ne 1 -or -not $mc[0].HasPrivateKey) { Fail "web: $($mc.Count) DocScan certificates in LocalMachine\My, key: $(if ($mc) { $mc[0].HasPrivateKey }) (expected 1 with a key)" }
   else {
-    $pw0 = ($pwLine[0] -replace '^password:\s+', '').Trim()
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     try {
-      $u = "https://127.0.0.1:8741"
-      $r = Invoke-WebRequest -UseBasicParsing "$u/login" -SessionVariable ws -TimeoutSec 15
-      $pre = [regex]::Match($r.Content, 'name="pre" value="([^"]+)"').Groups[1].Value
-      $r = Invoke-WebRequest -UseBasicParsing "$u/login" -WebSession $ws -Method Post -Body @{ pre = $pre; next = "/"; name = "admin"; password = $pw0 } -TimeoutSec 15
-      $csrf = [regex]::Match($r.Content, 'name="csrf" value="([^"]+)"').Groups[1].Value
-      if (-not $csrf -or $r.Content -notmatch 'name="new2"') { Fail "web: after the sign-in with the temporary password the password form did not come" }
-      $nw = "smoke-" + [guid]::NewGuid().ToString("N")
-      $r = Invoke-WebRequest -UseBasicParsing "$u/password" -WebSession $ws -Method Post -Body @{ csrf = $csrf; old = $pw0; new = $nw; new2 = $nw } -TimeoutSec 15
-      if ($r.Content -notmatch 'href="/detections"') { Fail "web: no status page after the password change" }
-      if (Test-Path "$webDir\initial-password.txt") { Fail "web: initial-password.txt still there after the password change" }
-      if (-not (Select-String -Path $results -Pattern '"action":"password-changed"' -Quiet)) { Fail "web: no audit record for Wazuh" }
-      "web: https://127.0.0.1:8741 trusted HTTPS, sign-in, forced password change, audit record - ok"
+      $k = [Security.Cryptography.X509Certificates.ECDsaCertificateExtensions]::GetECDsaPrivateKey($mc[0])
+      if ($k.Key.ExportPolicy -ne [Security.Cryptography.CngExportPolicies]::None) { Fail "web: the certificate key is exportable ($($k.Key.ExportPolicy))" }
+      elseif ($wc.Count -and $mc[0].Thumbprint -ne $wc[0].Thumbprint) { Fail "web: the trusted certificate (Root) is not the one in My" }
+      else { "web: certificate in LocalMachine\My, CNG key $($k.Key.KeyName), not exportable - ok" }
+    } catch { Fail "web: the certificate key: $($_.Exception.Message)" }
+  }
+  foreach ($f in "key.pem", "cert.pem", "auth.json", "initial-password.txt") { if (Test-Path "$webDir\$f") { Fail "web: $webDir\$f exists (no keys or passwords on disk any more)" } }
+  [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  $u = "https://127.0.0.1:8741"
+  # sign-in form: the form token, then the Windows account; @{ ok; code; s (session); r (the page after the redirect) }
+  function Web-Login($name, $pass) {
+    $r = Invoke-WebRequest -UseBasicParsing "$u/login" -SessionVariable ws -TimeoutSec 15
+    $pre = [regex]::Match($r.Content, 'name="pre" value="([^"]+)"').Groups[1].Value
+    try {
+      $r = Invoke-WebRequest -UseBasicParsing "$u/login" -WebSession $ws -Method Post -Body @{ pre = $pre; next = "/"; name = $name; password = $pass } -TimeoutSec 30
+      return @{ ok = $true; code = [int]$r.StatusCode; s = $ws; r = $r }
+    } catch { return @{ ok = $false; code = [int]$_.Exception.Response.StatusCode } }
+  }
+  if (-not $smokeUsers) { Fail "web: the temporary Windows accounts were not created" }
+  else {
+    try {
+      # from THIS session (the CI administrator): the password of another administrator / of a non-administrator - refused
+      $x = Web-Login "docscan-sm-adm" $smokePw
+      if ($x.ok -or $x.code -ne 401) { Fail "web: signed in with the password of ANOTHER account than the Windows session: $($x.code) (expected 401)" }
+      $x = Web-Login "docscan-sm-none" $smokePw
+      if ($x.ok -or $x.code -ne 401) { Fail "web: a non-administrator signed in: $($x.code) (expected 401)" }
+      # the browser of docscan-sm-adm in its own Windows session: a scheduled task as that account (RunLevel Limited =
+      # the UAC filtered token, like a browser started normally)
+      $cw = "$Work\webclient"
+      New-Item -ItemType Directory -Force $cw | Out-Null
+      icacls $cw /grant "docscan-sm-adm:(OI)(CI)M" | Out-Null
+      [IO.File]::WriteAllText("$cw\pw.txt", $smokePw)
+      [IO.File]::WriteAllText("$cw\client.ps1", @'
+param([string]$Dir)
+$ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$u = "https://127.0.0.1:8741"
+$pw = (Get-Content "$Dir\pw.txt" -Raw).Trim()
+$res = [ordered]@{ user = "$env:COMPUTERNAME\$env:USERNAME" }
+function Login($name, $pass) {
+  $r = Invoke-WebRequest -UseBasicParsing "$u/login" -SessionVariable ws -TimeoutSec 15
+  $pre = [regex]::Match($r.Content, 'name="pre" value="([^"]+)"').Groups[1].Value
+  try {
+    $r = Invoke-WebRequest -UseBasicParsing "$u/login" -WebSession $ws -Method Post -Body @{ pre = $pre; next = "/"; name = $name; password = $pass } -TimeoutSec 30
+    return @{ code = [int]$r.StatusCode; s = $ws; r = $r }
+  } catch { return @{ code = [int]$_.Exception.Response.StatusCode } }
+}
+try {
+  $res.wrong = (Login $env:USERNAME "wrong-$pw").code
+  Start-Sleep -Seconds 3   # the 3rd failed sign-in in a row (2 from the CI session): DocScan waits 1 s before the next
+  $x = Login $env:USERNAME $pw
+  $res.own = $x.code
+  $res.page = [bool]($x.r -and $x.r.Content -match 'href="/detections"' -and $x.r.Content -match [regex]::Escape($env:USERNAME))
+  if ($x.s) {
+    $csrf = [regex]::Match($x.r.Content, 'name="csrf" value="([^"]+)"').Groups[1].Value
+    $r = Invoke-WebRequest -UseBasicParsing "$u/mode" -WebSession $x.s -Method Post -Body @{ csrf = $csrf; mode = "detect" } -TimeoutSec 15
+    $res.noconfirm = "$($r.BaseResponse.ResponseUri)"
+    $r = Invoke-WebRequest -UseBasicParsing "$u/mode" -WebSession $x.s -Method Post -Body @{ csrf = $csrf; mode = "detect"; confirm_pw = $pw } -TimeoutSec 30
+    $res.confirm = "$($r.BaseResponse.ResponseUri)"
+    $res.cookie = "$(($x.s.Cookies.GetCookies([Uri]$u) | ? { $_.Name -eq 'docscan_session' }).Value)"
+  }
+} catch { $res.error = $_.Exception.Message }
+[IO.File]::WriteAllText("$Dir\out.json", ($res | ConvertTo-Json))
+'@)
+      $tn = "DocScan smoke web"
+      $act = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$cw\client.ps1`" -Dir `"$cw`""
+      Register-ScheduledTask -TaskName $tn -Action $act -User "$env:COMPUTERNAME\docscan-sm-adm" -Password $smokePw -RunLevel Limited -Force | Out-Null
+      Start-ScheduledTask -TaskName $tn
+      for ($t = 0; $t -lt 180 -and -not (Test-Path "$cw\out.json"); $t += 2) { Start-Sleep 2 }
+      Unregister-ScheduledTask -TaskName $tn -Confirm:$false -EA SilentlyContinue
+      Remove-Item "$cw\pw.txt" -Force -EA SilentlyContinue
+      if (-not (Test-Path "$cw\out.json")) { Fail "web: the browser check as docscan-sm-adm did not run (scheduled task, 180 s)" }
+      else {
+        $o = Get-Content "$cw\out.json" -Raw | ConvertFrom-Json
+        if ($o.error) { Fail "web: browser check as $($o.user): $($o.error)" }
+        if ($o.wrong -ne 401) { Fail "web: a wrong Windows password: $($o.wrong) (expected 401)" }
+        if ($o.own -ne 200 -or -not $o.page) { Fail "web: an administrator cannot sign in from the own Windows session (UAC filtered token): $($o.own)" }
+        if ("$($o.noconfirm)" -notmatch 'err=') { Fail "web: a dangerous action (mode) without the Windows password was done" }
+        if ("$($o.confirm)" -match 'err=' -or -not $o.confirm) { Fail "web: the mode change with the right Windows password was refused" }
+        # the same session cookie from ANOTHER Windows session (this one): refused
+        if (-not $o.cookie) { Fail "web: no session cookie from the browser check" }
+        else {
+          $q = [Net.HttpWebRequest]::Create("$u/")
+          $q.CookieContainer = New-Object Net.CookieContainer
+          $q.CookieContainer.Add((New-Object Net.Cookie("docscan_session", $o.cookie, "/", "127.0.0.1")))
+          $q.AllowAutoRedirect = $false
+          try { $qr = $q.GetResponse(); $qc = [int]$qr.StatusCode; $qr.Close() } catch { $qc = [int]$_.Exception.Response.StatusCode }
+          if ($qc -ne 403) { Fail "web: the session of docscan-sm-adm was accepted from another Windows session: $qc (expected 403)" }
+        }
+      }
+      foreach ($a in "login-failed", "confirm-failed", "watcher-settings", "session-refused") {
+        if (-not (Select-String -Path $results -Pattern ('"action":"' + $a + '"') -Quiet)) { Fail "web: no audit record $a for Wazuh" }
+      }
+      if (-not (Select-String -Path $results -Pattern '"action":"login","detail":"[^"]*","user":"[^"]*docscan-sm-adm"' -Quiet)) { Fail "web: the login record has no Windows account" }
+      "web: only an administrator from the own Windows session, refusals (another account, non-administrator, foreign session), Windows password again for a dangerous action, audit - ok"
       # https://docscan.localhost: the certificate has the name; url.txt = the real address; on 443 (when the service
       # got it) the name answers. HttpWebRequest: Host = docscan.localhost over 127.0.0.1 (Windows itself does not
       # resolve *.localhost, browsers do)
@@ -309,8 +408,11 @@ if ($Rules) {
   }
 }
 
-# remove DocScan again: the stand stays clean for the next run
+# remove DocScan again: the stand stays clean for the next run (the temporary Windows accounts too)
 & powershell -NoProfile -ExecutionPolicy Bypass -File "$env:ProgramW6432\DocScan\uninstall.ps1" -Purge 2>&1 | % { "  $_" }
+Remove-SmokeUsers
+if (@(Get-ChildItem Cert:\LocalMachine\My | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" }).Count) { Fail "uninstall left the web certificate in LocalMachine\My" }
+
 if (@([Environment]::GetEnvironmentVariable("Path", "Machine") -split ";") -match [regex]::Escape("$env:ProgramW6432\DocScan\")) { Fail "uninstall left DocScan folders in the machine PATH" }
 if (@(Get-ChildItem Cert:\LocalMachine\Root | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" }).Count) { Fail "uninstall left the web certificate in the trusted root store" }
 Remove-Item $Work -Recurse -Force -EA SilentlyContinue

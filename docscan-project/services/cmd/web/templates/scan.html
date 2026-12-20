@@ -62,6 +62,7 @@
 <label><input type="radio" name="usb" value="detect" {{if eq .USBSet "detect"}}checked{{end}}> лише повідомлення — на носії нічого не змінюється</label>
 <label><input type="radio" name="usb" value="off" {{if eq .USBSet "off"}}checked{{end}}> не сканувати самостійно (лише вручну тут)</label>
 <p class="hint">Носій, захищений від запису, — завжди лише повідомлення. Вилучили носій — його скан зупиняється.</p>
+{{template "confirmpw"}}
 <div><button>Зберегти</button></div></form>
 </section>
 
@@ -99,7 +100,7 @@
 MEDIUM — лише повідомлення. У системних і програмних теках і на носіях лише для читання — теж лише повідомлення.
 Якщо сумніваєтесь — «лікувати / карантин»: файл зникає з місця, але його можна повернути (сторінка «Карантин»).</p>
 <form method="post" action="/scan/start" class="row">{{template "csrf" $p}}{{range .Fields}}<input type="hidden" name="{{index . 0}}" value="{{index . 1}}">{{end}}<input type="hidden" name="confirm" value="on">
-<button class="danger">✕ Так, сканувати і видаляти</button> <a href="/scan">скасувати</a></form>
+{{template "confirmpw_small"}} <button class="danger">✕ Так, сканувати і видаляти</button> <a href="/scan">скасувати</a></form>
 </section>
 {{end}}
 {{template "foot" .}}{{end}}

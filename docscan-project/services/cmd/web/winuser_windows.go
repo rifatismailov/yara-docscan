@@ -2,10 +2,10 @@
 
 package main
 
-// Хто з користувачів Windows відкрив веб: на термінальному сервері 127.0.0.1:8741 доступний кожному, хто там
-// працює, тож у записі аудиту мало «admin» — потрібен ще обліковий запис Windows. З'єднання браузера знаходимо в
-// таблиці TCP (GetExtendedTcpTable: локальний порт = порт клієнта запиту, віддалений = порт вебу), беремо процес
-// і власника його токена (веб працює від SYSTEM — відкрити можна будь-який процес).
+// Хто з користувачів Windows відкрив веб (браузер): з'єднання знаходимо в таблиці TCP (GetExtendedTcpTable:
+// локальний порт = порт клієнта запиту, віддалений = порт вебу), беремо процес і власника його токена (веб працює
+// від SYSTEM — відкрити можна будь-який процес). Потрібно для двох речей: веб пускає лише з сеансу Windows
+// адміністратора (auth.go) і пише цей обліковий запис в аудит (на термінальному сервері 127.0.0.1 бачать усі).
 
 import (
 	"net"
@@ -24,14 +24,21 @@ var (
 // winUser — DOMAIN\user процесу, що відкрив з'єднання remote (адреса клієнта запиту) до порту вебу port;
 // "" — не вдалося визначити.
 func winUser(remote string, port int) string {
+	acc, _ := connOwner(remote, port)
+	return acc
+}
+
+// connOwner — власник процесу, що відкрив з'єднання, і чи він у групі «Адміністратори» (tokenAllowed: і тоді, коли
+// UAC залишив групу лише «для заборони» — браузер без підвищених прав). "" — не вдалося визначити.
+func connOwner(remote string, port int) (account string, admin bool) {
 	h, ps, err := net.SplitHostPort(remote)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	cp, _ := strconv.Atoi(ps)
 	ip := net.ParseIP(h)
 	if ip == nil || cp == 0 {
-		return ""
+		return "", false
 	}
 	pid := uint32(0)
 	if ip.To4() != nil {
@@ -40,7 +47,7 @@ func winUser(remote string, port int) string {
 		pid = ownerPID(windows.AF_INET6, cp, port)
 	}
 	if pid == 0 {
-		return ""
+		return "", false
 	}
 	return processUser(pid)
 }
@@ -92,24 +99,21 @@ func ownerPID(family int, local, remote int) uint32 {
 	return 0
 }
 
-func processUser(pid uint32) string {
+func processUser(pid uint32) (string, bool) {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
-		return ""
+		return "", false
 	}
 	defer windows.CloseHandle(h)
 	var tok windows.Token
 	if err := windows.OpenProcessToken(h, windows.TOKEN_QUERY, &tok); err != nil {
-		return ""
+		return "", false
 	}
 	defer tok.Close()
-	u, err := tok.GetTokenUser()
+	account, err := tokenAccount(tok)
 	if err != nil {
-		return ""
+		return "", false
 	}
-	name, dom, _, err := u.User.Sid.LookupAccount("")
-	if err != nil {
-		return u.User.Sid.String()
-	}
-	return dom + `\` + name
+	admin, err := tokenAllowed(tok)
+	return account, err == nil && admin
 }

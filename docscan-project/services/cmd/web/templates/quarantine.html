@@ -16,9 +16,9 @@
 {{if .Rec}}<form method="post" action="/quarantine/restore" class="stack">{{template "csrf" $p}}<input type="hidden" name="name" value="{{.Name}}">
   <select name="mode" title="що додати у винятки"><option value="exact">лише цей файл</option><option value="path">будь-яка версія</option></select>
   {{if ne .Rec.Disarm "quarantined"}}<label><input type="checkbox" name="replace"> замінити знешкоджену копію</label>{{end}}
-  <div><button class="small">↩ Повернути</button></div></form>{{end}}
+  <div>{{template "confirmpw_small"}} <button class="small">↩ Повернути</button></div></form>{{end}}
 <form method="post" action="/quarantine/delete" class="row">{{template "csrf" $p}}<input type="hidden" name="name" value="{{.Name}}">
-  <label><input type="checkbox" name="confirm"> назавжди</label> <button class="small danger">✕ Видалити</button></form>
+  <label><input type="checkbox" name="confirm"> назавжди</label> {{template "confirmpw_small"}} <button class="small danger">✕ Видалити</button></form>
 </td></tr>{{end}}
 </table>
 {{else}}<p class="hint">Карантин порожній.</p>{{end}}

@@ -16,6 +16,7 @@
   <label class="lbl">ціль ярлика (лише для .lnk: мережева тека \\сервер\шара\) <input name="lnk" value="{{.Lnk}}"></label>
   <label class="lbl">коментар (навіщо) <input name="comment" value="{{.Comment}}" required></label>
   {{if .Quarantined}}<label><input type="checkbox" name="restore" checked> повернути файл з карантину на місце</label>{{end}}
+  {{template "confirmpw"}}
   <div><button class="primary">Додати</button></div>
 </form>
 </section>
@@ -25,7 +26,7 @@
 {{if .Error}}<p class="error">{{.File}}: {{.Error}}</p>{{end}}
 {{if .Entries}}<table><tr><th>шлях</th><th>sha256</th><th>ціль ярлика</th><th>коментар</th><th>додано</th><th></th></tr>
 {{range $i, $e := .Entries}}<tr><td class="path">{{$e.Path}}</td><td><code>{{short $e.SHA256 16}}</code></td><td class="path">{{$e.LnkTarget}}</td><td>{{$e.Comment}}</td><td class="nowrap hint">{{$e.Added}} {{$e.By}}</td>
-<td class="act"><form method="post" action="/exceptions/remove">{{template "csrf" $p}}<input type="hidden" name="i" value="{{$i}}"><button class="small danger" title="Прибрати">✕</button></form></td></tr>{{end}}
+<td class="act"><form method="post" action="/exceptions/remove">{{template "csrf" $p}}<input type="hidden" name="i" value="{{$i}}">{{template "confirmpw_small"}} <button class="small danger" title="Прибрати">✕</button></form></td></tr>{{end}}
 </table>{{else}}<p class="hint">Записів немає.</p>{{end}}
 {{end}}
 </section>

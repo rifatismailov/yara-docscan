@@ -1,17 +1,11 @@
 package main
 
-// https://docscan.localhost/: сертифікат з цим ім'ям, старий сертифікат без нього перевипускається, Host-перевірка
-// приймає наші імена лише на порту з'єднання, веб працює на двох портах і пише url.txt.
+// https://docscan.localhost/: Host-перевірка приймає наші імена лише на порту з'єднання, веб працює на двох портах і
+// пише url.txt (сертифікат з цим ім'ям — cert_files_test.go / cert_windows_test.go).
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -19,26 +13,6 @@ import (
 	"testing"
 	"time"
 )
-
-func TestCertWebName(t *testing.T) {
-	p := testPaths(t)
-	if _, _, err := ensureCert(p, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := os.ReadFile(p.certPEM())
-	if c := parseCert(b); c == nil || c.VerifyHostname(WebName) != nil || c.VerifyHostname("x."+WebName) == nil {
-		t.Fatal("the certificate must be valid for " + WebName + " only (not for its subdomains)")
-	}
-	// сертифікат старого формату (лише 127.0.0.1 / localhost), ще дійсний — має бути замінений
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	tpl := &x509.Certificate{SerialNumber: big.NewInt(7), Subject: pkix.Name{CommonName: CertCN}, NotBefore: time.Now().Add(-time.Hour),
-		NotAfter: time.Now().Add(certLife), DNSNames: []string{"localhost"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}}
-	der, _ := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
-	os.WriteFile(p.certPEM(), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644)
-	if _, made, err := ensureCert(p, time.Now()); err != nil || !made {
-		t.Fatalf("an old certificate without %s must be replaced: made %v, %v", WebName, made, err)
-	}
-}
 
 func TestHostOK(t *testing.T) {
 	s := &server{port: "8741"}
@@ -76,17 +50,18 @@ func TestServeTwoPorts(t *testing.T) {
 	if _, _, err := ensureCert(p, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := newInitialPassword(p, "127.0.0.1:8741"); err != nil {
-		t.Fatal(err)
-	}
 	free := func() string {
 		l, _ := net.Listen("tcp", "127.0.0.1:0")
 		defer l.Close()
 		return l.Addr().String()
 	}
-	b, _ := os.ReadFile(p.certPEM())
+	b, _ := os.ReadFile(p.certDER())
+	c, err := x509.ParseCertificate(b)
+	if err != nil {
+		t.Fatal(err)
+	}
 	pool := x509.NewCertPool()
-	pool.AddCert(parseCert(b))
+	pool.AddCert(c)
 	get := func(addr, host string) int {
 		cl := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
 			TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: strings.Split(host, ":")[0]},

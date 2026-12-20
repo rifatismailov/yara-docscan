@@ -42,7 +42,6 @@ type statusData struct {
 	Updates        []updRec
 	Counts         map[string]int // за 24 год: HIGH / MEDIUM / LOW / INFO / SKIPPED
 	CertUntil      time.Time
-	InitialPw      bool
 }
 
 // installJSON — параметри встановлення (install.ps1 пише, -Reuse читає).
@@ -62,7 +61,7 @@ func install(p paths) *installJSON {
 }
 
 func (s *server) status(q *req) {
-	d := statusData{Counts: map[string]int{}, Services: services(), InitialPw: fileExists(s.p.initialPw())}
+	d := statusData{Counts: map[string]int{}, Services: services()}
 	d.Program = firstLine(s.p.programVersion())
 	d.Rules = firstLine(filepath.Join(s.p.rulesDir(), "VERSION.txt"))
 	crit, _ := filepath.Glob(filepath.Join(s.p.rulesDir(), "critical", "*.yar"))
@@ -120,8 +119,6 @@ func (s *server) status(q *req) {
 	for _, r := range recs {
 		d.Counts[r.Verdict]++
 	}
-	if b, err := os.ReadFile(s.p.certPEM()); err == nil {
-		d.CertUntil = certNotAfter(b)
-	}
+	d.CertUntil = certNotAfter(s.p)
 	s.render(q, "status", "Стан", d)
 }

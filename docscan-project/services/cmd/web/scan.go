@@ -197,7 +197,7 @@ func (s *server) scanStart(q *req) {
 	}
 	fail := func(e error) { s.renderErr(q, "scan", "Сканування", s.scanData(), e) }
 	kind := q.r.FormValue("kind")
-	sq := wScanReq{By: AdminUser}
+	sq := wScanReq{By: q.user()}
 	switch q.r.FormValue("action") {
 	case "detect":
 		sq.Detect = true
@@ -281,7 +281,7 @@ func (s *server) scanStart(q *req) {
 	if sq.Delete && q.r.FormValue("confirm") != "on" {
 		c := scanConfirm{What: what}
 		for k, vs := range q.r.PostForm {
-			if k == "csrf" || k == "confirm" {
+			if k == "csrf" || k == "confirm" || k == confirmField {
 				continue
 			}
 			for _, v := range vs {
@@ -301,7 +301,7 @@ func (s *server) scanStart(q *req) {
 		fail(err)
 		return
 	}
-	s.audit(q.r, AdminUser, "scan-start", sq.ID+": "+what)
+	s.audit(q.r, q.user(), "scan-start", sq.ID+": "+what)
 	s.back(q, "/scan", "скан поставлено в чергу: "+what+" — служба почне за кілька секунд")
 }
 
@@ -325,7 +325,7 @@ func (s *server) scanStop(q *req) {
 			os.Remove(filepath.Join(s.p.scanDir(), "request-"+r.ID+".json"))
 		}
 	} else if os.Remove(filepath.Join(s.p.scanDir(), "request-"+id+".json")) == nil {
-		s.audit(q.r, AdminUser, "scan-stop", id+" (from the queue)")
+		s.audit(q.r, q.user(), "scan-stop", id+" (from the queue)")
 		s.back(q, "/scan", "запит прибрано з черги: "+id)
 		return
 	}
@@ -333,7 +333,7 @@ func (s *server) scanStop(q *req) {
 		s.renderErr(q, "scan", "Сканування", s.scanData(), err)
 		return
 	}
-	s.audit(q.r, AdminUser, "scan-stop", id)
+	s.audit(q.r, q.user(), "scan-stop", id)
 	s.back(q, "/scan", "зупинка: "+id)
 }
 
@@ -360,7 +360,7 @@ func (s *server) scanUSB(q *req) {
 		s.renderErr(q, "scan", "Сканування", s.scanData(), err)
 		return
 	}
-	s.audit(q.r, AdminUser, "usb-scan", usbName(was)+" -> "+usbName(m))
+	s.audit(q.r, q.user(), "usb-scan", usbName(was)+" -> "+usbName(m))
 	s.back(q, "/scan", "знімні носії: "+usbName(m)+" — діє за кілька секунд")
 }
 
