@@ -15,22 +15,25 @@ import (
 	"time"
 )
 
-// a signed-in session (password already changed) for the page tests
+// a signed-in session of a Windows account (testAccount) for the page tests; a POST carries the Windows password
+// for the dangerous actions (confirm_pw) unless the form sets its own
 func signedIn(t *testing.T) (*server, paths, func(method, path string, form url.Values) *httptest.ResponseRecorder) {
 	p := testPaths(t)
 	os.MkdirAll(filepath.Join(p.data, "update"), 0o755)
-	h, _ := hashPassword("a long test password")
-	writeAuth(p, &authFile{User: AdminUser, Hash: h})
 	s, err := newServer(p, "127.0.0.1:8741", newLogger(p.webLog()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok := s.ss.add(false, time.Now())
+	s.acc, s.owner = fakeAccounts{}, (&fakeOwner{testAccount, true}).get
+	tok := s.ss.add(testAccount, "tester", time.Now())
 	csrf := s.ss.get(tok, time.Now()).csrf
 	return s, p, func(method, path string, form url.Values) *httptest.ResponseRecorder {
 		var r *http.Request
 		if form != nil {
 			form.Set("csrf", csrf)
+			if _, own := form[confirmField]; !own {
+				form.Set(confirmField, testPassword)
+			}
 			r = httptest.NewRequest(method, "https://127.0.0.1:8741"+path, strings.NewReader(form.Encode()))
 			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		} else {

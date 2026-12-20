@@ -116,7 +116,7 @@ func (s *server) mode(q *req) {
 	if err := syncInstallJSON(s.p, detect); err != nil {
 		s.log.Log("ERROR", "%v", err)
 	}
-	s.audit(q.r, AdminUser, "watcher-settings", was+" -> mode "+modeName(detect))
+	s.audit(q.r, q.user(), "watcher-settings", was+" -> mode "+modeName(detect))
 	s.back(q, "/mode", "збережено: режим діє за кілька секунд")
 }
 

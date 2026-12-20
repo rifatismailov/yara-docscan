@@ -40,7 +40,7 @@ func TestScanPage(t *testing.T) {
 	var q wScanReq
 	b, _ := os.ReadFile(reqs[0])
 	json.Unmarshal(b, &q)
-	if q.Kind != "path" || len(q.Paths) != 1 || q.Paths[0] != dir || !q.Detect || q.By != "admin" || !strings.HasSuffix(reqs[0], "request-"+q.ID+".json") {
+	if q.Kind != "path" || len(q.Paths) != 1 || q.Paths[0] != dir || !q.Detect || q.By != testAccount || !strings.HasSuffix(reqs[0], "request-"+q.ID+".json") {
 		t.Fatalf("request %+v", q)
 	}
 	auditHas(t, p, "scan-start")

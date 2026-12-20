@@ -159,7 +159,7 @@ func (s *server) quarantineDelete(q *req) {
 		s.back(q, "/quarantine", "не видалено: "+err.Error())
 		return
 	}
-	s.audit(q.r, AdminUser, "quarantine-deleted", fmt.Sprintf("%s sha256=%s", filepath.Base(p), h))
+	s.audit(q.r, q.user(), "quarantine-deleted", fmt.Sprintf("%s sha256=%s", filepath.Base(p), h))
 	s.back(q, "/quarantine", "видалено назавжди: "+filepath.Base(p))
 }
 
@@ -204,7 +204,7 @@ func (s *server) quarantineRestore(q *req) {
 		replace = true
 	}
 	// 1) запис у винятки: шлях + sha256 (або лише шлях), 2) файл на місце
-	e := orglists.Entry{Path: dst, SHA256: it.SHA, Comment: "restored from the quarantine: " + it.Orig, Added: time.Now().Format("2006-01-02"), By: AdminUser}
+	e := orglists.Entry{Path: dst, SHA256: it.SHA, Comment: "restored from the quarantine: " + it.Orig, Added: time.Now().Format("2006-01-02"), By: q.user()}
 	if q.r.FormValue("mode") == "path" {
 		e.SHA256 = ""
 	}
@@ -217,6 +217,6 @@ func (s *server) quarantineRestore(q *req) {
 		s.back(q, "/quarantine", "не повернуто: "+err.Error())
 		return
 	}
-	s.audit(q.r, AdminUser, "restored", fmt.Sprintf("%s -> %s%s", it.Name, dst, map[bool]string{true: " (replaced the disarmed copy)", false: ""}[replace]))
+	s.audit(q.r, q.user(), "restored", fmt.Sprintf("%s -> %s%s", it.Name, dst, map[bool]string{true: " (replaced the disarmed copy)", false: ""}[replace]))
 	s.back(q, "/quarantine", "повернуто: "+dst+" (і додано у винятки)")
 }

@@ -47,9 +47,12 @@ foreach ($s in $SvcName, "DocScanUpdater", "DocScanWeb") {
 }
 Write-Host "task '$TaskName' removed"
 
-# the web interface certificate install.ps1 made trusted (only ours: CN "DocScan Web 127.0.0.1")
+# the web interface certificate (only ours: CN "DocScan Web 127.0.0.1"): the trusted copy install.ps1 put into Root and
+# the certificate with its CNG key in the computer's store (My)
 $wc = @(Get-ChildItem Cert:\LocalMachine\Root | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" })
 if ($wc.Count) { $wc | Remove-Item -EA SilentlyContinue; Write-Host "web certificate removed from the trusted root certificates" }
+$wc = @(Get-ChildItem Cert:\LocalMachine\My | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" })
+if ($wc.Count) { $wc | Remove-Item -DeleteKey -EA SilentlyContinue; Write-Host "web certificate and its key removed from the computer's certificate store" }
 
 # remove our <localfile> from the agent's ossec.conf
 $ossecConf = "${env:ProgramFiles(x86)}\ossec-agent\ossec.conf"

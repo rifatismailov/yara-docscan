@@ -13,11 +13,11 @@ type paths struct {
 
 // web\ — сертифікат, пароль
 func (p paths) web() string       { return filepath.Join(p.data, "web") }
-func (p paths) certPEM() string   { return filepath.Join(p.web(), "cert.pem") }
+func (p paths) certPEM() string   { return filepath.Join(p.web(), "cert.pem") } // не Windows (cert_files.go); на Windows — лише щоб видалити
 func (p paths) certDER() string   { return filepath.Join(p.web(), "cert.cer") }
-func (p paths) keyPEM() string    { return filepath.Join(p.web(), "key.pem") }
-func (p paths) authFile() string  { return filepath.Join(p.web(), "auth.json") }
-func (p paths) initialPw() string { return filepath.Join(p.web(), "initial-password.txt") }
+func (p paths) keyPEM() string    { return filepath.Join(p.web(), "key.pem") }              // так само
+func (p paths) authFile() string  { return filepath.Join(p.web(), "auth.json") }            // до 2026-12: лише щоб видалити
+func (p paths) initialPw() string { return filepath.Join(p.web(), "initial-password.txt") } // до 2026-12: лише щоб видалити
 func (p paths) webURL() string    { return filepath.Join(p.web(), "url.txt") }
 
 // results\ — записи для Wazuh і журнали служб

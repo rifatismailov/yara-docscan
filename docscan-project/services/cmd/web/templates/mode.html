@@ -8,6 +8,7 @@
   <label><input type="radio" name="mode" value="full" {{if not .DetectOnly}}checked{{end}}> <span><b>Повний</b> — небезпечні документи знешкоджуються, небезпечні файли — у карантин</span></label>
   <label><input type="radio" name="mode" value="detect" {{if .DetectOnly}}checked{{end}}> <span><b>Detect only</b> — лише повідомлення, файли не змінюються</span></label>
   <p class="hint">зараз: {{if .DetectOnly}}detect only{{else}}повний{{end}} (джерело: {{.Source}})</p>
+  {{template "confirmpw"}}
   <div><button class="primary">Зберегти</button></div>
 </form>
 </section>

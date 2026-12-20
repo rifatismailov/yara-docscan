@@ -8,28 +8,15 @@
 <section class="card">
 <h2>Вхід</h2>
 {{if .Err}}<p class="error">{{.Err}}</p>{{end}}
+{{if not .OwnerAdmin}}<p class="warn">Веб DocScan — лише для адміністратора і лише з його сеансу Windows. Цей браузер працює під {{if .Owner}}<b>{{.Owner}}</b> — не адміністратор{{else}}невідомим обліковим записом{{end}}: увійдіть у Windows адміністратором.</p>
+{{else}}<p class="hint">сеанс Windows: <b>{{.Owner}}</b> — увійдіть цим обліковим записом</p>{{end}}
 <form method="post" action="/login" class="stack">
   <input type="hidden" name="pre" value="{{.Pre}}"><input type="hidden" name="next" value="{{.Next}}">
-  <label class="lbl">користувач <span class="prompt"><i>&gt;</i><input name="name" value="admin" required autocomplete="username"></span></label>
-  <label class="lbl">пароль <span class="prompt"><i>#</i><input type="password" name="password" required autocomplete="current-password" autofocus></span></label>
+  <label class="lbl">користувач Windows <span class="prompt"><i>&gt;</i><input name="name" value="{{.Name}}" required autocomplete="username" placeholder="ім'я, ПК\ім'я або пошта Microsoft" {{if not .Name}}autofocus{{end}}></span></label>
+  <label class="lbl">пароль Windows <span class="prompt"><i>#</i><input type="password" name="password" required autocomplete="current-password" {{if .Name}}autofocus{{end}}></span></label>
   <button class="primary wide">Увійти ›</button>
 </form>
 </section>
-{{if .FirstRun}}<p class="hint center">перший вхід: пароль — у C:\ProgramData\DocScan\web\initial-password.txt (лише для адміністраторів);<br>після входу DocScan попросить новий пароль</p>{{end}}
-<p class="hint center">забули пароль: <code>docscan-web -ResetPassword</code> (PowerShell від адміністратора) · сесія — 30 хв без дій</p>
+<p class="hint center">обліковий запис Windows адміністратора, під яким працює цей сеанс;<br>пароль перевіряє Windows, DocScan паролів не зберігає · сесія — 30 хв без дій</p>
 {{end}}
 </main></body></html>{{end}}
-
-{{define "password"}}{{template "head" .}}
-<h1>Пароль</h1>
-{{if .MustChange}}<p class="warn">Це тимчасовий пароль після встановлення. Задайте свій — після цього файл initial-password.txt буде видалено.</p>{{end}}
-<section class="card"><h2>Новий пароль</h2>
-<form method="post" action="/password" class="stack">{{template "csrf" .}}
-  <label class="lbl">поточний пароль <input type="password" name="old" required autocomplete="current-password"></label>
-  <label class="lbl">новий пароль (не менше 12 символів) <input type="password" name="new" required minlength="12" autocomplete="new-password"></label>
-  <label class="lbl">ще раз <input type="password" name="new2" required minlength="12" autocomplete="new-password"></label>
-  <div><button class="primary">Змінити пароль</button></div>
-</form>
-<p class="hint">Після зміни всі інші сесії виходять.</p>
-</section>
-{{template "foot" .}}{{end}}

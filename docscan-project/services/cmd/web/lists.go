@@ -68,7 +68,7 @@ func (s *server) addLocal(q *req, e orglists.Entry) error {
 	if err := writeLocalList(s.p, l); err != nil {
 		return fmt.Errorf("не збережено: %v", err)
 	}
-	s.audit(q.r, AdminUser, "local-white-added", entryText(e))
+	s.audit(q.r, q.user(), "local-white-added", entryText(e))
 	return nil
 }
 
@@ -150,7 +150,7 @@ func (s *server) exceptionAdd(q *req) {
 	f := q.r.FormValue
 	e := orglists.Entry{Path: strings.TrimSpace(f("path")), LnkTarget: strings.TrimSpace(f("lnk")),
 		SHA256: strings.ToLower(strings.TrimSpace(f("sha"))), Comment: strings.TrimSpace(f("comment")),
-		Added: time.Now().Format("2006-01-02"), By: AdminUser}
+		Added: time.Now().Format("2006-01-02"), By: q.user()}
 	if f("scope") == "path" { // будь-яка версія за цим шляхом
 		e.SHA256 = ""
 	}
@@ -166,11 +166,11 @@ func (s *server) exceptionAdd(q *req) {
 		time.Sleep(listsReload)
 		where, err := s.restore(f("f"), f("o"))
 		if err != nil {
-			s.audit(q.r, AdminUser, "restore-failed", err.Error())
+			s.audit(q.r, q.user(), "restore-failed", err.Error())
 			s.back(q, "/exceptions", msg+"; файл НЕ повернуто: "+err.Error())
 			return
 		}
-		s.audit(q.r, AdminUser, "restored", where)
+		s.audit(q.r, q.user(), "restored", where)
 		msg += "; файл повернуто з карантину: " + where
 	}
 	s.back(q, "/exceptions", msg)
@@ -193,7 +193,7 @@ func (s *server) exceptionRemove(q *req) {
 		s.render(q, "exceptions", listsTitle, err)
 		return
 	}
-	s.audit(q.r, AdminUser, "local-white-removed", entryText(e))
+	s.audit(q.r, q.user(), "local-white-removed", entryText(e))
 	s.back(q, "/exceptions", "запис прибрано")
 }
 
