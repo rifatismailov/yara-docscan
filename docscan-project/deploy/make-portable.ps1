@@ -1,6 +1,6 @@
 ﻿# DocScan portable: the folder DocScan\ on a USB stick, made from this package - nothing is installed on a PC.
 #
-#   .\make-portable.ps1 -Target E:\DocScan -Rules <DocScan-rules-bundle.zip: path or URL>
+#   .\make-portable.ps1 -Target E:\DocScan [-Rules <DocScan-rules-bundle.zip: path or URL>]   (default: the rules source)
 #
 # The folder: docscan.exe (= watcher\docscan-watcher.exe, it starts in portable mode by its name), bin\ (yara64,
 # yarac64, VC++ runtime), rules\ (the signed rules bundle, checked and installed by docscan-updater - stored
@@ -15,7 +15,7 @@
 # (docscan-project/DOCSCAN.md#portable)
 param(
   [Parameter(Mandatory = $true)] [string] $Target,
-  [Parameter(Mandatory = $true)] [string] $Rules
+  [string] $Rules = "source"   # own bundle (path / URL); default - the rules source (Anthophila_Pollen full)
 )
 $ErrorActionPreference = "Stop"
 $Pkg = $PSScriptRoot
@@ -54,13 +54,8 @@ Copy-Item "$Pkg\VERSION.txt" "$Target\VERSION.txt" -Force
 $tmp = Join-Path $env:TEMP ("docscan-portable-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
-  $rb = $Rules
-  if ($Rules -match '^https?://') {
-    Step "rules: downloading $Rules"
-    $rb = Join-Path $tmp "DocScan-rules-bundle.zip"
-    try { Invoke-WebRequest -UseBasicParsing $Rules -OutFile $rb } catch { Fail "could not download $Rules - $($_.Exception.Message)" }
-  }
-  Step "rules: $rb (signature checked)"
+  $rb = $Rules   # a URL / "source": docscan-updater downloads it into memory (no bundle in clear on a disk)
+  Step "rules: $rb (signature checked, written encrypted)"
   $upd = "$Pkg\updater\docscan-updater.exe"
   $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
   $o = & $upd -InstallDir $Target -DataDir "$tmp\data" -InstallRules $rb 2>&1 | % { "$_" }

@@ -520,7 +520,7 @@ rule ORG_HUGE_PART { meta: severity = "MEDIUM" finding = "HUGE_PART"
 
 #### Файли правил
 
-> **Правила тепер в окремому репозиторії [yara-docscan-rules](https://github.com/rifatismailov/yara-docscan-rules)** (підписані релізи; у git цього проєкту їх немає, `docscan-project/rules` — у `.gitignore`). `rules/…` нижче — шляхи в ньому; у робочій теці проєкту cirun кладе реліз прогону в `docscan-project/rules/`. Реліз правил: `DocScan-rules.zip` + `rules-manifest.json`/`.sig` + `DocScan-rules-bundle.zip`; у `DocScan-rules.zip` є й `critical/*.yar` — критичні правила третього проходу ([Третій прохід](#critical)). **З v1.0.6 правил у пакеті програми немає**: новий ПК — `install.ps1 -Rules <bundle | URL>` (або `DocScan-Install.ps1 -Rules …`), далі правила оновлює служба `DocScanUpdater`.
+> **Правила окремо від програми.** Основа правил — редакції [Anthophila_Pollen](https://github.com/rifatismailov/Anthophila_Pollen), які публікує Anthophila_Hive (за замовчуванням `full`: виявлення + `critical/`; підпис ключем Hive — `manifest.RulesKeys`, йому довіряють лише для правил, не для програми). Їхнє джерело — репозиторій [yara-docscan-rules](https://github.com/rifatismailov/yara-docscan-rules) (генератор). Ні в git, ні в релізах програми правил немає. **На ПК правила ніколи не лежать відкритими:** updater завантажує пакет у пам'ять і кожен файл правил пише на диск одразу зашифрованим (`pkg/dsenc`; yara64 / yarac читають такі файли самі) — і під час встановлення, і при оновленні; `install.ps1` без `-Rules` бере правила з джерела сам (`docscan-updater -InstallRules source`). `rules/…` нижче — шляхи в ньому; у робочій теці проєкту cirun кладе реліз прогону в `docscan-project/rules/`. Реліз правил: `DocScan-rules.zip` + `rules-manifest.json`/`.sig` + `DocScan-rules-bundle.zip`; у `DocScan-rules.zip` є й `critical/*.yar` — критичні правила третього проходу ([Третій прохід](#critical)). Новий ПК — просто `install.ps1` / `DocScan-Install.ps1` (свій пакет — `-Rules <bundle | URL>`, інше джерело — `-UpdateConfig` з `rules.mirror.url`), далі правила оновлює служба `DocScanUpdater`.
 
 | Файл | Для чого | Вміст |
 |---|---|---|
@@ -1168,7 +1168,7 @@ docscan-updater.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program File
 
 | Режим | Звідки бере | Коли |
 |---|---|---|
-| `github` | релізи GitHub `rifatismailov/yara-docscan` (правила — `yara-docscan-rules`) | раз на `check_every_hours` (6 год) |
+| `github` | програма — релізи GitHub `rifatismailov/yara-docscan`; правила — `rules.mirror.url` (за замовчуванням Anthophila_Pollen `full`; `rules.github.repo` — релізи GitHub) | раз на `check_every_hours` (6 год) |
 | `mirror` | своя тека або адреса організації (`mirror.url`, `rules.mirror.url`) | раз на 6 год |
 | `marker` | чекає файл-маркер, який пише агент (Wazuh чи інший) | щойно маркер з'явився |
 | `off` | програму й правила не оновлює (списки — так, якщо задано `lists.url`) | — |
@@ -1193,7 +1193,8 @@ docscan-updater.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program File
    - Невдача — `install.ps1` **попереднього** пакета (`packages\<стара версія>`), тобто відкат, і запис `rollback`.
 
 #### Оновлення правил
-1. Маніфест правил і підпис → пакет `DocScan-rules.zip` → sha256 кожного файлу.
+1. Маніфест правил і підпис (ключі DocScan + `RulesKeys` Hive + `extra_public_keys`) → пакет `DocScan-rules.zip` у
+   пам'ять → sha256 кожного файлу; файли правил — на диск одразу зашифрованими.
 2. Пробна компіляція `yarac64` з новими правилами, а з критичними — ще й пробний запуск `yara64`.
 3. **Зупинити DocScanWatcher**, `rules\` → `rules.prev\`, нові правила на місце, запустити watcher і чекати рядка
    `start: watching` у `watcher.log` (до 3 хв). Не дочекався — повернути `rules.prev` і запустити знову (відкат).

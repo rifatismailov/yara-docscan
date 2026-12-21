@@ -19,9 +19,11 @@ DocScan стежить за новими файлами, перевіряє до
      DocScan-windows-x64.zip + .sha256   пакет: bin\ (yara64.exe, yarac64.exe, рантайм VC++), watcher\, updater\,
                                          manager\, install.ps1, uninstall.ps1, README.txt, SHA256SUMS.txt, VERSION.txt
      DocScan-Install.ps1                 качає пакет, звіряє SHA256, запускає install.ps1 з пакета
-   Правил у пакеті програми НЕМАЄ (з v1.0.6): вони - в окремих релізах github.com/rifatismailov/yara-docscan-rules
-   (DocScan-rules-bundle.zip). Новий ПК: DocScan-Install.ps1 -Rules <DocScan-rules-bundle.zip | URL>; далі правила
-   оновлює служба DocScanUpdater (оновлення програми правил не чіпає).
+   Правил у пакеті програми НЕМАЄ: вони завантажуються ОКРЕМО, з джерела правил - за замовчуванням редакція full
+   github.com/rifatismailov/Anthophila_Pollen (Anthophila_Hive: виявлення + критичні правила, підпис ключем Hive).
+   Інсталятор (через docscan-updater) завантажує їх у пам'ять і пише на диск одразу зашифрованими - відкритих правил
+   на ПК немає ні на мить. Інше джерело - -UpdateConfig (rules.mirror.url) або свій пакет -Rules. Далі правила
+   оновлює служба DocScanUpdater з того самого джерела (оновлення програми правил не чіпає).
    Правила критичної інформації (третій прохід, черга E5Search) - у тому самому пакеті правил DocScan-rules.zip,
    тека critical\ (скільки завгодно .yar): ставляться й оновлюються разом з правилами на ВСІХ ПК; -NoCritical
    вимикає третій прохід на ПК. Як писати й випускати - docscan-project/DOCSCAN.md, розділ «Третій прохід».
@@ -54,9 +56,9 @@ DocScan стежить за новими файлами, перевіряє до
      -Workers 8                          фіксована кількість паралельних сканів (за замовчуванням — автоматично
                                          від 2 до кількості CPU, за чергою і навантаженням CPU)
      -WatcherEngine ps                   старий PowerShell-watcher (один скан за раз) замість docscan-watcher.exe
-     -Rules <DocScan-rules-bundle.zip | URL>  ОБОВ'ЯЗКОВО на новому ПК: пакет правил з релізу
-                                         github.com/rifatismailov/yara-docscan-rules (у пакеті програми правил немає;
-                                         завантажити ДО встановлення; інсталятор перевіряє підпис CI і кожен файл).
+     -Rules <DocScan-rules-bundle.zip | URL>  свій пакет правил замість джерела правил (за замовчуванням не потрібен:
+                                         новий ПК бере правила з Anthophila_Pollen full сам; підпис і кожен файл
+                                         перевіряються, на диск — лише зашифровані).
                                          Оновлення вже встановленого ПК — без -Rules: правила лишаються, їх оновлює DocScanUpdater
      -UpdateMode github|mirror|marker|off  автооновлення (служба DocScan Updater), за замовчуванням github
      -UpdateMirror <https://...|\\сервер\шара>   mode mirror: тека з файлами релізу (manifest.json, manifest.sig, пакет)

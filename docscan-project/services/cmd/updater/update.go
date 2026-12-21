@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"docscan/services/pkg/dsenc"
 	"docscan/services/pkg/manifest"
 )
 
@@ -42,6 +43,12 @@ const (
 	installWait  = 25 * time.Minute
 )
 
+// setKeys — ключі підпису з конфігу: програма — OfficialKeys + extra_public_keys; правила — ще й manifest.RulesKeys.
+func (u *Updater) setKeys(c *Config) {
+	u.keys = append(append([]string{}, manifest.OfficialKeys...), c.ExtraPublicKeys...)
+	u.rulesKeys = append(append([]string{}, u.keys...), manifest.RulesKeys...)
+}
+
 // Launcher запускає install.ps1 з теки пакета (від'єднано: інсталятор зупинить і цю службу).
 type Launcher func(pkgDir, resultFile, logFile string) error
 
@@ -49,7 +56,8 @@ type Updater struct {
 	cfg        *Config
 	dataDir    string
 	installDir string
-	keys       []string
+	keys       []string // програма: OfficialKeys + extra_public_keys
+	rulesKeys  []string // правила: keys + manifest.RulesKeys (Anthophila_Hive)
 	log        *logger
 	launch     Launcher
 	host       string
@@ -211,7 +219,7 @@ func (u *Updater) check(r *Request, marker bool, now time.Time) Outcome {
 		return fail("package %s: size / sha256 differ from the signed manifest", m.Package.Name)
 	}
 	dir := u.pkgDir(m.Version)
-	if err := unpackVerified(pkg, m, dir); err != nil {
+	if err := unpackVerified(pkg, m, dir, false); err != nil {
 		return fail("package: %v", err)
 	}
 	os.WriteFile(filepath.Join(dir, manifestName), data, 0o644)
@@ -232,7 +240,9 @@ func (u *Updater) check(r *Request, marker bool, now time.Time) Outcome {
 }
 
 // unpackVerified розпаковує пакет у dir: лише файли з маніфесту, кожен — з його sha256; інакше теки немає.
-func unpackVerified(pkg []byte, m *manifest.Manifest, dir string) error {
+// unpackVerified розпаковує пакет у dir, звіряючи кожен файл з маніфестом. seal: пакет правил — кожен файл правил
+// (dsenc.IsRuleFile) пишеться на диск ОДРАЗУ зашифрованим: відкритих правил на диску не буває ні на мить.
+func unpackVerified(pkg []byte, m *manifest.Manifest, dir string, seal bool) error {
 	zr, err := zip.NewReader(bytes.NewReader(pkg), int64(len(pkg)))
 	if err != nil {
 		return err
@@ -267,15 +277,27 @@ func unpackVerified(pkg []byte, m *manifest.Manifest, dir string) error {
 		if err != nil {
 			return err
 		}
-		f, err := os.Create(dst)
-		if err != nil {
-			rc.Close()
-			return err
-		}
 		h := sha256.New()
-		n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(rc, maxUnpacked-total+1))
-		rc.Close()
-		f.Close()
+		var n int64
+		if seal && dsenc.IsRuleFile(e.Name) {
+			var b []byte
+			b, err = io.ReadAll(io.LimitReader(rc, maxUnpacked-total+1))
+			rc.Close()
+			n = int64(len(b))
+			h.Write(b)
+			if err == nil {
+				err = os.WriteFile(dst, dsenc.Seal(b), 0o644)
+			}
+		} else {
+			f, ferr := os.Create(dst)
+			if ferr != nil {
+				rc.Close()
+				return ferr
+			}
+			n, err = io.Copy(io.MultiWriter(f, h), io.LimitReader(rc, maxUnpacked-total+1))
+			rc.Close()
+			f.Close()
+		}
 		if err != nil {
 			return err
 		}

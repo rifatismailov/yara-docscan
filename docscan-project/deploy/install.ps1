@@ -12,7 +12,8 @@
 #      (services/pkg/dsenc) - an antivirus finds no signatures / malicious content in DocScan's folders; files of an
 #      older version in clear are encrypted (docscan-updater -EncryptOld) and the Defender exclusions it added removed;
 #   2) copies bin\, watcher\, updater\ to -InstallDir (default C:\Program Files\DocScan); the rules come from
-#      -Rules (a yara-docscan-rules bundle, with critical\*.yar) or stay as installed;
+#      the rules source (separately, never in the package: by default the Anthophila_Pollen edition full, with
+#      critical\*.yar; -UpdateConfig rules.mirror.url = another one), -Rules <own bundle>, or stay as installed;
 #   3) creates -DataDir (C:\ProgramData\DocScan): results\, quarantine\, macros\ - access for SYSTEM + Administrators only;
 #      macros\ = the VBA code of every document with macros (-MacroUpload: also POSTed to a collector);
 #      critical\ = the E5Search queue (critical.json: full text of documents matching the critical rules - critical\*.yar of
@@ -31,9 +32,9 @@
 #      parallel scans, the pool grows with the load - see docscan-project\DOCSCAN.md#watcher); -Workers N = a fixed number of
 #      parallel scans. -WatcherEngine ps = the old PowerShell script, run by the scheduled task "DocScan Watcher"
 #      (a script cannot be a service). A task left by an older version is removed.
-#   3b) rules: -Rules <bundle> (signed rules release of yara-docscan-rules, verified by docscan-updater.exe); without
-#      -Rules the rules a PC already has from a bundle (rules\VERSION.txt) stay - a program update never replaces
-#      them; otherwise the rules of this package (old packages only - packages come without rules); no rules - not installed;
+#   3b) rules (docscan-updater.exe: signature, every file, compile; written to the disk already encrypted): -Rules <bundle |
+#      URL> (own signed bundle); without -Rules the rules a PC already has (rules\VERSION.txt) stay - a program update never
+#      replaces them; a PC without rules gets them from the rules source (by default Anthophila_Pollen full);
 #   8) the update service "DocScan Updater" (DocScanUpdater, updater\docscan-updater.exe): how it updates is in
 #      <DataDir>\update\updater.json, written from -UpdateMode (github | mirror | marker | off), -UpdateMirror,
 #      -ListsUrl / -ListsKey / -ListsEveryHours (the organisation's signed exceptions),
@@ -89,7 +90,7 @@ param(
   [string[]]$ListsKey = @(),      # public key(s) the organisation signs its lists with (ed25519:..., docscan-updater -NewListKey)
   [double]  $ListsEveryHours = 0, # how often to check the lists (default 24)
   [string]  $ListsToken = "",     # a closed mirror (Forgejo with sign-in, a private repository): read-only token -> lists.token
-  [string]  $Rules = "",          # rules bundle from a yara-docscan-rules release (DocScan-rules-bundle.zip: file, UNC or URL; or a
+  [string]  $Rules = "",          # own rules bundle (DocScan-rules-bundle.zip: file, UNC or URL; or a
                                   # folder with rules-manifest.json/.sig + DocScan-rules.zip) - verified (CI signature) and installed
   [switch]  $NoWeb,               # no web interface (service DocScanWeb); an installed one is removed
   [int]     $WebPort = 8741,      # web interface: https://127.0.0.1:<port>/ (8740 is Anthophila_Hive's)
@@ -265,8 +266,9 @@ if ((Test-Path "$InstallDir\rules") -and -not $Rules -and -not (Test-Path "$Inst
 # / from this package (old packages only: packages come without rules since v1.0.6)
 $bundleRules = Test-Path "$InstallDir\rules\VERSION.txt"
 $pkgRules = Test-Path (Join-Path $Pkg "rules\docscan-index.yar")
-$rulesFrom = if ($Rules) { "bundle" } elseif ($bundleRules) { "kept" } elseif ($pkgRules) { "package" } else { "" }
-if (-not $rulesFrom) { Fail "no rules: this package has none and none are installed - give the rules bundle: -Rules <DocScan-rules-bundle.zip | URL> (a yara-docscan-rules release)" }
+# nothing given and nothing installed: the rules come separately, from the rules source (updater.json / -UpdateConfig:
+# rules.mirror.url; by default the Anthophila_Pollen edition full) - "source", downloaded by docscan-updater in memory
+$rulesFrom = if ($Rules) { "bundle" } elseif ($bundleRules) { "kept" } elseif ($pkgRules) { "package" } else { $Rules = "source"; "bundle" }
 foreach ($d in "bin", "rules", "watcher", "updater", "web") {
   if (-not (Test-Path (Join-Path $Pkg $d))) { continue }   # updater\: packages from v1.0.x on; web\: with the web interface
   if ($d -eq "rules" -and $rulesFrom -ne "package") { continue }
@@ -429,15 +431,13 @@ if ((Test-Path $ossecConf) -and -not $NoWazuhConfig) {
   $wazuhDone = $true
 }
 
-# --- 4d. rules bundle (-Rules): docscan-updater checks the CI signature, every file, compiles them, installs ---
+# --- 4d. rules (separate from the program): docscan-updater checks the signature, every file, compiles them, installs.
+# A URL or "source" is downloaded by the updater into memory and every rule file is written to the disk already
+# encrypted (pkg/dsenc): no rules in clear on this PC, not even for a moment (an antivirus would take them for malware).
 if ($Rules) {
-  Step "rules bundle: $Rules"
+  Step "rules: $(if ($Rules -eq 'source') { 'from the rules source (updater.json rules.mirror.url, by default Anthophila_Pollen full)' } else { $Rules })"
   $rb = $Rules
-  if ($Rules -match '^https?://') {
-    $rb = Join-Path $env:TEMP "DocScan-rules-bundle.zip"
-    $ProgressPreference = "SilentlyContinue"
-    try { Invoke-WebRequest -UseBasicParsing $Rules -OutFile $rb } catch { Fail "-Rules: could not download $Rules - $($_.Exception.Message)" }
-  } elseif (-not (Test-Path -LiteralPath $Rules)) { Fail "-Rules: not found: $Rules" }
+  if ($Rules -ne "source" -and $Rules -notmatch '^https?://' -and -not (Test-Path -LiteralPath $Rules)) { Fail "-Rules: not found: $Rules" }
   $upd = "$InstallDir\updater\docscan-updater.exe"
   if (-not (Test-Path $upd)) { Fail "-Rules needs updater\docscan-updater.exe (a newer package)" }
   # -UpdateConfig given: its extra_public_keys sign this bundle too (an organisation's rules, e.g. an Anthophila_Hive
@@ -453,7 +453,6 @@ if ($Rules) {
   $o = & $upd @updArgs 2>&1 | % { "$_" }
   $rc = $LASTEXITCODE; $ErrorActionPreference = $eap
   if ($rcfg) { Remove-Item -LiteralPath $rcfg -Force -EA SilentlyContinue }
-  if ($Rules -match '^https?://') { Remove-Item $rb -EA SilentlyContinue }
   if ($rc -ne 0) { Fail "the rules bundle was not installed: $($o -join ' ')" }
   Write-Host "  $($o -join ' ')"
 } elseif ($rulesFrom -eq "kept") {
@@ -654,7 +653,7 @@ $cfgGiven = $UpdateConfig -or $UpdateMode -or $UpdateMirror -or $UpdateMarker -o
 if ($cfgGiven -or -not (Test-Path -LiteralPath $updCfg)) {
   $c = [ordered]@{ mode = "github"; check_every_hours = 6; github = @{ repo = "rifatismailov/yara-docscan" }; mirror = @{ url = "" }
                    marker = @{ file = "$updDir\update.json" }; window = ""; extra_public_keys = @()
-                   rules = @{ off = $false; github = @{ repo = "rifatismailov/yara-docscan-rules" }; mirror = @{ url = "" } }
+                   rules = @{ off = $false; mirror = @{ url = "" } }   # "" = the default rules source: Anthophila_Pollen full
                    lists = @{ url = ""; check_every_hours = 24; public_keys = @() } }
   if ($UpdCfgObj) {   # the organisation's ready updater.json (read and checked at the start) replaces the PC's one
     foreach ($pr in $UpdCfgObj.PSObject.Properties) { $c[$pr.Name] = $pr.Value }
