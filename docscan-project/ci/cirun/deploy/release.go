@@ -1,4 +1,4 @@
-// Package deploy — реліз DocScan на GitHub (cirun --release / --release-run). Файлових серверів для
+// Package deploy — реліз DocScan на GitHub (cirun release). Файлових серверів для
 // розгортання немає: ПК бере ВСЕ з релізу GitHub цього репозиторію.
 //
 // Активи релізу vX.Y.Z (тег на протестований і запушений коміт, номер — version.go):
@@ -38,7 +38,7 @@ const PkgAsset = "DocScan-windows-x64.zip"
 type Release struct {
 	Repo, Tag, Version, Dir, PkgSHA string // Version = Tag (vX.Y.Z)
 	Build                           string // збірка пакета: <дата>-<коміт>
-	Extra                           string // додатково в опис релізу (таблиця «Verified on» конвеєра)
+	Extra                           string // додатково в опис релізу (таблиця «Verified on»: етапи прогону в пісочниці)
 	Rules                           string // реліз правил yara-docscan-rules, з яким тестували
 	Assets                          []string
 }
@@ -47,9 +47,12 @@ var sumLineRe = regexp.MustCompile(`(?m)^[0-9a-f]{64}  VERSION\.txt`)
 
 var verRe = regexp.MustCompile(`^DocScan-(\d{8}-[0-9a-f]+)\.zip$`)
 
-// FullPackage — найновіший пакет прогону: <runDir>/<платформа>/DocScan-<версія>.zip.
+// FullPackage — найновіший пакет у теці релізу: <runDir>/DocScan-<версія>.zip або <runDir>/<тека>/DocScan-<версія>.zip
+// (напр. dist\ з C:\ci\build тестового ПК).
 func FullPackage(runDir string) (path, version string, err error) {
-	zips, _ := filepath.Glob(filepath.Join(runDir, "*", "DocScan-*.zip"))
+	zips, _ := filepath.Glob(filepath.Join(runDir, "DocScan-*.zip"))
+	sub, _ := filepath.Glob(filepath.Join(runDir, "*", "DocScan-*.zip"))
+	zips = append(zips, sub...)
 	var full []string
 	for _, z := range zips {
 		if filepath.Base(filepath.Dir(z)) != "release" && verRe.MatchString(filepath.Base(z)) {
@@ -189,7 +192,7 @@ func (r *Release) Publish(sha string, say func(string, ...any)) error {
 		return fmt.Errorf("gh release view: %s (is gh installed and logged in?)", strings.TrimSpace(string(out)))
 	}
 	base := "https://github.com/" + r.Repo + "/releases/latest/download"
-	notes := fmt.Sprintf("DocScan %s for Windows 10/11 x64 (build %s) - built and tested by cirun at commit %s.\n\n"+
+	notes := fmt.Sprintf("DocScan %s for Windows 10/11 x64 (build %s) - built at commit %s and tested in Windows Sandbox (github.com/rifatismailov/docscan-test-vectors).\n\n"+
 		"The rules are NOT in this package: download the rules bundle first (a release of "+
 		"https://github.com/rifatismailov/yara-docscan-rules) and give it to the installer.\n\n"+
 		"Install or update (PowerShell as Administrator):\n\n"+

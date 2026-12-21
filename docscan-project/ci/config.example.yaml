@@ -1,141 +1,25 @@
-# cirun - template. Copy to config.yaml (git-ignored) and fill in your addresses.
+# cirun - template. Copy to config.yaml (git-ignored).
 # No passwords in this file: every *_ref is a reference that cirun resolves at run time:
 #   keepassxc:<group/entry>[#attribute]   KeePassXC database (attributes: Password (default), UserName, URL, Notes)
-#   hosts:<profile>[.<field>]             old ~/.docscan/hosts.json (field defaults to password)
 #   env:<NAME>                            environment variable
 version: 1
-out_dir: ci-out
-fuzz_seconds: 300
+out_dir: ci-out           # release assets: ci-out/release-<tag>, ci-out/rules-release-<tag>
 
 repo:
-  commit: auto            # auto - commit local changes (safety check for the public repo), off - build HEAD
-  message: ""             # empty - "ci: <files>"
+  message: ""             # commit message of the auto-commit; empty - "ci: <files>"
 
 secrets:
   keepassxc:
-    database: ~/Documents/docscan-ci.kdbx
+    database: ~/Documents/keypass/docscan-ci.kdbx
     unlock: keychain      # keychain (macOS Keychain item) | prompt (ask once per run) | key_file
     keychain_item: docscan-kdbx
     # key_file: ~/.docscan/docscan-ci.keyx
-  hosts_file: ~/.docscan/hosts.json
 
-platforms:
-  macos:
-    enabled: true
-    connection:
-      type: local         # or: type: ssh, host, port, user/user_ref, key_file/password_ref, known_hosts
-    workdir: .            # local: the repository itself; remote: a folder on that machine
+push:
+  remote: docscan         # git remote of the GitHub repository
 
-  windows:
-    enabled: true
-    candidates:           # the first reachable one is used
-      - name: vm-win11
-        connection:
-          type: winrm
-          host: <vm-ip>
-          port: 5985
-          user_ref: "keepassxc:CI/Windows/vm-win11#UserName"
-          password_ref: "keepassxc:CI/Windows/vm-win11"
-      - name: pc-fallback
-        full_tests: false      # a workstation: only the build and the 35 samples (no corpora, no malware)
-        connection:
-          type: winrm
-          host: <pc-ip>
-          port: 5985
-          user_ref: "keepassxc:CI/Windows/pc-fallback#UserName"
-          password_ref: "keepassxc:CI/Windows/pc-fallback"
-    workdir: 'C:\ci'
-    source: auto          # auto | git | zip
-
-  linux:
-    enabled: false
-    requires: [windows, macos]   # runs only after green Windows AND macOS
-    connection:
-      type: ssh
-      host: <ubuntu-ip>
-      port: 22
-      user: ci
-      key_file: ~/.ssh/docscan_ci        # or password_ref
-      known_hosts: ~/.ssh/known_hosts    # the host key is always checked: connect once by hand first
-    workdir: /home/ci/docscan
-
-tests:                    # test files outside git, on every platform with full_tests (not on a workstation stand)
-  enabled: true
-  corpus_dirs:            # only the document files are taken (doc/xls/ppt/rtf/pdf/lnk/one/...)
-    - docscan-project/fuzz/external   # fuzz/fetch_corpus.sh: POI, pdf.js, plaso, LibreOffice, LNK, Tika, oletools
-  seeds: ~/docscan-ci/seeds           # corpus for the hostile-files test
-  malware: ~/docscan-ci/malware       # REAL malware + expected.txt: only scanned, never run; deleted after the test
-  local_dir: ~/docscan-ci/assets      # the Mac: archives and the unpacked copy
-  store:                  # private generic package in Forgejo: remote machines download from here
-    url: http://<forgejo-ip>:3000
-    owner: rifat
-    package: docscan-tests
-    token_ref: "keepassxc:CI/Forgejo/package-token"
-
-push:                     # the main publication: git push of the tested commit to GitHub
-  enabled: true           # always after a green run - does NOT depend on Forgejo; the listener on the
-  remote: docscan         # other server watches GitHub and starts its own tests
-  tag: ""                 # e.g. "ci/passed/{short}" - a tag on the tested commit; empty - no tag
-
-forgejo:                  # OPTIONAL extra after the push: mirror sync and commit statuses
-  enabled: false          # not needed: cirun builds itself, Windows gets a zip of the exact commit
-  url: http://<forgejo-ip>:3000
-  repo: <owner>/<repo>
-  token_ref: "keepassxc:CI/Forgejo/api-token"
-  checkout_token_ref: "keepassxc:CI/Forgejo/checkout-token"   # read-only: Windows may fetch the code with it
-  mode: mirror            # mirror - mirror-sync after the GitHub push; push - also git push to <remote>
-  remote: forgejo
-  check:
-    method: api           # api | ls-remote; an unreachable Forgejo only prints a note
-    timeout: 5s
-  report:
-    commit_status: true   # commit statuses cirun/<platform> in Forgejo
-
-# DocScan is distributed ONLY as GitHub releases (no deployment servers): cirun --release (green + pushed
-# run) -> release vX.Y.Z with DocScan-windows-x64.zip (+ .sha256) and DocScan-Install.ps1.
+# GitHub release of the program (cirun release <dir>) and of the rules (cirun rules-release).
 # Needs the gh CLI logged in on this Mac (gh auth login).
 release:
-  repo: ""              # owner/repo; empty - from the push remote URL
-
-# File server of the test platform (SMB): the combat test (--combat) takes the test files, the malware and the
-# customer's samples (password-protected zips) from \\<server>\share\yara
-fileserver:
-  unc: \\<server-ip>\share
-  user_ref: "keepassxc:Infra/fileserver#UserName"
-  password_ref: "keepassxc:Infra/fileserver"
-
-# CI/CD through Forgejo Actions (.forgejo/workflows/pipeline.yml). mode: local = everything from this Mac
-# (platforms: above); forgejo = ▷ runs macOS here, pushes the commit to Forgejo and starts the workflow there.
-pipeline:
-  mode: local
-  workflow: pipeline.yml
-  github_repo: <owner>/<repo>
-  github_token_ref: "keepassxc:CI/Git/<entry>"   # fine-grained token: Contents + Releases, read and write
-  branch: <branch>
-
-# The stands of the Forgejo pipeline. This section lives in the Forgejo secret CIRUN_CONFIG (the runner's copy
-# of the config, with password_ref: "env:CI_..." filled from the other secrets), not on the Mac.
-# role: build - compiles (Windows: MSBuild + package) and hands the package to the stands with role: test;
-#       test  - tests the package of stand "from" (no compiler needed); self - builds and tests itself (Linux).
-# suite: smoke - build, 42 samples, sandbox, install + watcher; full - also third pass, hostile files, corpus,
-#        malware (scan only), fuzzing on Linux; the Windows build stand fuzzes the parsers (--fuzz) whatever its suite.
-# stands:
-#   - {name: win11,   title: Windows 11,          os: windows, role: build, suite: smoke,
-#      connection: {type: winrm, host: <ip>, user: <user>, password_ref: "env:CI_WIN11_PASS"}}
-#   - {name: srv2019, title: Windows Server 2019, os: windows, role: test, from: win11, suite: full,
-#      connection: {type: winrm, host: <ip>, user: <user>, password_ref: "env:CI_SRV2019_PASS"},
-#      load: {users: 25, minutes: 20, interval_sec: 20, burst: 10, probe_users: 5, drain_minutes: 30},
-#      vm: {proxmox_id: 104},                                   # cirun prepare: start it when it is off
-#      sessions: {from: win11, count: 12, prefix: lt, password_ref: "env:CI_LT_PASS"}}   # RDP sessions before the load test
-#      # load: навантажувальний тест термінального сервера після набору (ci/loadtest; root: C:\loadtest,
-#      # critical: <root>\critical-rules.yar, якщо є); сервер готується один раз: rds_setup.ps1, rds_docs.ps1
-#   - {name: win10,   title: Windows 10,          os: windows, role: test, from: win11, suite: full,
-#      connection: {type: winrm, host: <ip>, user: <user>, password_ref: "env:CI_WIN10_PASS"}}
-#   - {name: ubuntu,  title: Ubuntu Server,       os: linux, role: self, suite: full,
-#      connection: {type: ssh, host: <ip>, user: <user>, key_file: ~/.ssh/docscan_ci}}
-
-# Proxmox host of the stand VMs (cirun prepare): API token with VM.PowerMgmt + VM.Audit on the stand VMs only.
-# proxmox:
-#   url: https://<proxmox>:8006
-#   node: pve
-#   token_ref: "env:CI_PROXMOX_TOKEN"        # "<user>@pve!<token>=<uuid>"
+  repo: ""                # owner/repo; empty - from the push remote URL
+  signing_key_ref: "keepassxc:CI/Release/signing-key"   # ed25519 seed: the updater on a PC takes only signed releases

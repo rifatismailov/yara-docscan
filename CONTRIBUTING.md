@@ -33,12 +33,12 @@ Ground rules:
   and are not part of this repository.
 - **Untrusted input.** Every parser reads attacker-controlled bytes: bounds-check every read, cap every
   loop and allocation, keep large structures off the stack (Windows main-thread stack is 1 MB).
-- **Tests.** Run the regression (`docscan-project/test-range/run_tests.ps1` on Windows,
-  `sh docscan-project/ci/build-test-unix.sh` on macOS / Linux, or the loop in `DOCSCAN.md`, section Code → tests and fuzzing) and, for
-  parser changes, the libFuzzer targets (`docscan-project/fuzz/build.sh`). Add an inert sample to
-  `docscan-project/test-range/gen_test_range.py` for a new detection and update
-  `docscan-project/ci/expected-verdicts.tsv` deliberately (`check_verdicts.py --write`). The tests expect
-  the rules in `docscan-project/rules/` (git-ignored): `cirun` puts a release of yara-docscan-rules there.
+- **Tests.** The Go unit tests live next to their code (`go test ./...` in `docscan-project/services`). Everything
+  else - the inert samples and their expected verdicts, pass-3 tests, hostile files, the public corpus, real malware
+  (scan only), the fuzzers and their regressions, the install test - is in the separate repository
+  [docscan-test-vectors](https://github.com/rifatismailov/docscan-test-vectors) and runs on a test PC in Windows
+  Sandbox (`host-build.ps1`, then `start-sandbox.ps1`). A new detection gets an inert sample in its
+  `tests/docscan-project/test-range/gen_test_range.py` and a deliberate update of `ci/expected-verdicts.tsv` there.
 - **Builds.** A new `.c` file goes into `Makefile.am` and the three `windows/vs20*/libyara/libyara.vcxproj`
   (keep their CRLF line endings).
 - **Documentation.** Update `docscan-project/DOCSCAN.md` with the change - one document, no copies elsewhere.

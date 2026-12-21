@@ -7,7 +7,7 @@
 
 - [README.md](../README.md) — вітрина на GitHub (англійською);
 - [deploy/README.txt](deploy/README.txt) — інструкція адміна, лежить у пакеті DocScan;
-- [ci/README.md](ci/README.md) — CI: конвеєр, стенди, комбат, реліз;
+- README репозиторію тестів [docscan-test-vectors](https://github.com/rifatismailov/docscan-test-vectors) — тести, тестові дані, повний прогін у Windows Sandbox;
 - [SECURITY.md](../SECURITY.md), [CONTRIBUTING.md](../CONTRIBUTING.md) — стандартні файли GitHub.
 
 У коді біля важливих місць стоїть посилання на розділ цього документа: `// Опис: docscan-project/DOCSCAN.md#<розділ>`.
@@ -26,8 +26,8 @@
 | [Веб-інтерфейс](#web) | DocScanWeb: сторінки, файли, безпека |
 | [Wazuh](#wazuh) | агент, менеджер, поля подій |
 | [Портативний DocScan](#portable) | скан з флешки: на ПК нічого не встановлюється, результати — на флешці |
-| [Встановлення, тести, реліз](#deploy) | де що описано |
-| [Розробка: Mac і Windows](#dev) | що справжнє на Mac, що лише на ВМ |
+| [Встановлення, тести, реліз](#deploy) | де що описано; публікація і реліз (`cirun`) |
+| [Розробка: Mac і Windows](#dev) | порядок роботи; що справжнє на Mac, що лише на Windows |
 | [Код](#code) | путівник по коду: C, Go, PowerShell, рецепти, пастки |
 | [Відомі обмеження](#limits) | що DocScan не робить або робить не повністю |
 | [Історія](#history) | чому watcher переписали на Go |
@@ -716,7 +716,7 @@ YARA тут лише швидкий відбір: шукає в **тексті**
 - **Обмеження**: текст до 16 МБ (≈ 8 000 сторінок; далі обрізається, фраза за межею не знайдеться); файл до 100 МБ;
   частина zip до 64 МБ розпакованою; `.txt/.csv` зі змішаним UTF-8 і 1251 читається як 1251 (кодування не вгадуємо);
   текст з altChunk, вкладених об'єктів і картинок не береться.
-- **Тести**: `docscan-project/test-critical/run_tests.py`; «компот» (документи корпусу + безпечні вектори першого й
+- **Тести** (у [docscan-test-vectors](https://github.com/rifatismailov/docscan-test-vectors), `tests/docscan-project/test-critical/`): `run_tests.py`; «компот» (документи корпусу + безпечні вектори першого й
   другого проходів з `gen_test_range.py`): `mix_corpus.py` / `eval_mix.py`; ворожі файли: `hostile.py` /
   `hostile_run.py`; корпус E5Search (`.md` → docx/doc/odt/rtf/xlsx/xls/pptx/ppt): `md2office.py` + LibreOffice, оцінка — `eval_corpus.py` (ділення проти еталона, інваріанти JSON, формати,
   параметри, поведінка без опції); фазер — `docscan_parsers_fuzzer`, перший байт ≥ 0xF0.
@@ -944,11 +944,11 @@ rule ORG_KEYS_PEM_PRIVATE
 4. **Рахувати:** скільки знайдено з першого набору (пропуски) і скільки спрацювало на другому й третьому (хибні
    тривоги). Хибна тривога на кожному десятому документі — правило треба звужувати.
 5. Для тренування можна згенерувати синтетичний набір:
-   `python3 docscan-project/test-critical/gen_sensitive_dataset.py <тека>` — 179 документів з вигаданими, але
+   `python3 tests/docscan-project/test-critical/gen_sensitive_dataset.py <тека>` (репозиторій docscan-test-vectors) — 179 документів з вигаданими, але
    правдоподібними даними і файлом очікувань `expected.tsv`.
 6. Оцінка правил одною командою (на наборі з `expected.tsv` і на теці звичайних документів організації):
    ```
-   python3 docscan-project/test-critical/eval_sensitive.py --yara <yara64> --rules <rules\docscan-index.yar> \
+   python3 tests/docscan-project/test-critical/eval_sensitive.py --yara <yara64> --rules <rules\docscan-index.yar> \
        --critical <файл .yar або тека> --dataset <набір> --corpus <звичайні документи> --out report.txt
    ```
    По кожній категорії: знайдено / пропущено / хибні; список пропусків і хибних; хибні на звичайних документах.
@@ -1504,7 +1504,7 @@ docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\Do
 **Перевірка.** `go test` (поза Windows — з підставленими перевіркою облікових записів і власником браузера):
 сеанс не адміністратора, невідомий сеанс, пароль іншого облікового запису, cookie з іншого сеансу, пароль ще раз для
 кожної небезпечної дії. `cert_windows_test.go` — ключ CNG у сховищі поточного користувача, експорт заборонено, TLS.
-`ci/install_smoke.ps1` на стенді — два тимчасові облікові записи (адміністратор і звичайний користувач), справжні
+`install_smoke.ps1` (docscan-test-vectors, етап smoke у пісочниці) — два тимчасові облікові записи (адміністратор і звичайний користувач), справжні
 `LogonUserW` і таблиця TCP: «браузер» адміністратора — заплановане завдання від його імені (токен UAC без
 підвищення) входить і змінює режим лише з паролем; із сеансу CI — відмова для чужого пароля, не адміністратора і
 чужої cookie; сертифікат у `My` з ключем без експорту; після `uninstall -Purge` сертифіката немає.
@@ -1739,10 +1739,33 @@ E:\DocScan\docscan.exe -Decrypt <файл з quarantine\ або macros\> -Out <�
 | Що | Де описано |
 |---|---|
 | встановлення на ПК, параметри інсталятора, списки, оновлення, веб | [deploy/README.txt](deploy/README.txt) (лежить у пакеті) |
-| CI: кнопки ▷ / Cmd+Shift+B, конвеєр Forgejo з трьома етапами, стенди, комбат, навантажувальний тест, реліз | [ci/README.md](ci/README.md) |
-| реліз правил (`cirun rules-release`) | [ci/README.md](ci/README.md), репозиторій yara-docscan-rules |
+| тести, тестові дані, повний прогін у Windows Sandbox | [docscan-test-vectors](https://github.com/rifatismailov/docscan-test-vectors), розділ [Тести й фазинг](#test-vectors) |
+| публікація: коміт + push, реліз програми, реліз правил (`cirun`) | [Публікація і реліз](#release) |
 
-Правило проєкту: **реліз лише після зеленого бойового тесту** (етап 3 конвеєра: комбат на Win10 і Ubuntu).
+Правило проєкту: **реліз лише з пакета, який пройшов повний прогін у пісочниці зеленим** (усі етапи PASS; перевіряє
+`cirun release`).
+
+<a id="release"></a>
+
+### Публікація і реліз (`cirun`)
+
+`cirun` (Go, `docscan-project/ci/cirun`) нічого не збирає й не тестує — лише публікує. Налаштування —
+`docscan-project/ci/config.yaml` (не в git; зразок — `config.example.yaml`), секрети — посилання на KeePassXC.
+
+| Що | Команда (з кореня репозиторію) | У VS Code |
+|---|---|---|
+| коміт локальних змін з перевіркою для публічного репозиторію (внутрішні адреси, паролі, зразки замовника, файли > 5 МБ — по всіх комітах, що підуть на GitHub) → `git push` | `go run -C docscan-project/ci/cirun . [-m "…"] [--no-push]` | ▷, Cmd+Shift+B |
+| реліз програми vX.Y.Z | `go run -C docscan-project/ci/cirun . release <тека> [--bump minor]` | «DocScan: release» |
+| реліз правил (перевірка + підписаний `DocScan-rules.zip`) | `go run -C docscan-project/ci/cirun . rules-release --dir ~/yara-docscan-rules --critical ~/docscan-critical [--dry-run]` | «Rules: check» / «Rules: release» |
+| правила для перевірок на Mac → `docscan-project/rules/` | `go run -C docscan-project/ci/cirun . rules [vX.Y.Z]` | |
+| перевірка конфігу, ключа підпису, GitHub і `gh` | `go run -C docscan-project/ci/cirun . --plan` | «DocScan: check config» |
+
+**Реліз програми.** У теку на Mac кладуться три файли з тестового ПК після повного прогону: пакет
+`C:\ci\build\dist\DocScan-<дата>-<коміт>.zip`, `C:\ci\build\build.json`, `C:\ci\out\summary.txt`. `cirun release`
+(`gate.go`) відмовить, якщо в `summary.txt` немає `RESULT: OK`, хоч один етап не PASS (зокрема SKIP фазингу), пакет,
+`build.json` і `summary.txt` — різних збірок, або коміт ще не на GitHub. Далі — `deploy/`: пакет з прямими скісними,
+`.sha256`, `DocScan-Install.ps1`, підписаний `manifest.json` (ключ `CI/Release/signing-key`), `gh release create`,
+перевірка завантаження; таблиця етапів прогону — в описі релізу («Verified on»).
 
 <a id="os"></a>
 
@@ -1760,12 +1783,14 @@ DocScan як агент (watcher, web, updater, інсталятор, Wazuh) —
 ## Розробка: Mac і Windows
 
 **Порядок роботи:**
-1. Пишемо і перевіряємо на Mac.
-2. **Cmd+Shift+B**: етапи 1–2 на всіх ВМ (~45 хв).
-3. **▷**: етапи 1–3 з комбатом, push і реліз (~3 год).
+1. Пишемо і перевіряємо на Mac (`go test`, `./yara` з правилами `cirun rules`).
+2. **▷ / Cmd+Shift+B**: коміт з перевіркою безпеки і push на GitHub.
+3. На тестовому ПК: `host-build.ps1 -Commit <коміт> -Fuzz`, `start-sandbox.ps1` — повний прогін у Windows Sandbox
+   (~45 хв).
+4. Зелений прогін → `cirun release <тека>` на Mac.
 
 Mac — для швидкого кола «написав — перевірив». Windows-поведінку він лише імітує, тож остаточне слово завжди за прогоном
-на ВМ.
+у пісочниці.
 
 | Частина | На Mac | На Windows |
 |---|---|---|
@@ -1833,7 +1858,7 @@ cli/docscan_sandbox.c/.h                  ПІСОЧНИЦЯ (Windows): той �
 
 docscan-project/
   rules/                     правила — НЕ в git (у .gitignore): реліз github.com/rifatismailov/yara-docscan-rules,
-                             який розкладає cirun (ci/cirun/rulesrc); з v1.0.6 правил немає й у пакеті програми
+                             який розкладає `cirun rules` (ci/cirun/rulesrc); з v1.0.6 правил немає й у пакеті програми
   rules/docscan-policy.yar   політика: правила DS_* (рівень, лікування, текст для алерту)
   rules/docscan-index.yar    головний файл правил = політика + file-index.yar
   rules/file-index.yar       ГЕНЕРУЄТЬСЯ: include усіх вендорних файлів
@@ -1850,16 +1875,12 @@ docscan-project/
                              (винятки), manifest/ (підписаний маніфест), winsvc/ (служба Windows)
   watcher/docscan-watcher.ps1   запасний вотчер (PowerShell 5.1, install.ps1 -WatcherEngine ps)
   deploy/                    install.ps1, uninstall.ps1, build_package.ps1, DocScan-Install.ps1, manager/ (Wazuh)
-  test-range/                генератори тестових зразків, run_tests.ps1
-  test-critical/             тести третього проходу (Python): run_tests.py, корпус, «компот», ворожі файли,
-                             синтетичний набір і якість критичних правил
-  test-samples/generated/    75 тестових зразків (у git); provided/ — реальні, НЕ в git
-  fuzz/                      libFuzzer-харнеси, корпус, регресії (build.sh — Мак/Linux, build_windows.ps1 — Windows)
-  ci/                        CI одною кнопкою: cirun (Go), build-test-unix.sh, check_verdicts.*, expected-verdicts.tsv,
-                             check_watcher.py + combat_*.ps1 (бойовий тест), install_smoke.ps1, loadtest/
+  ci/cirun/                  публікація (Go): коміт + push, release, rules-release, rules; config.example.yaml
   vendor-sources/            клони джерел правил (НЕ в git)
   DOCSCAN.md                 цей документ — єдина документація проєкту
-  ci/README.md, deploy/README.txt   CI і реліз; інструкція адміна в пакеті
+  deploy/README.txt          інструкція адміна в пакеті
+
+docscan-test-vectors (окремий репозиторій) — тести: tests/docscan-project/{ci,test-samples,test-critical,test-range,fuzz}
 ```
 
 Правило: **модуль лише збирає факти**, а рішення («це HIGH, вирізати макрос») приймають YARA-правила
@@ -2106,7 +2127,7 @@ Windows / Mac / Linux і у фазингу — окремих бібліотек
 `ds_archive_stubs.c` (заглушка `archive_random` — замість `archive_random.c`, що тягнув би BCrypt; тимчасові файли
 libarchive тут не створює), `ds_xz_config.h`. **Оновлення** (CVE у libarchive / xz): нова версія → ті самі файли з її
 `libarchive/` і `src/liblzma/` + наведені вище зміни → збирання і тести (`documents`, фазинг); список файлів — у
-`Makefile.am` і `windows/vs2019/libyara/libyara.vcxproj` (і `fuzz/build_windows.ps1` — теку цілком).
+`Makefile.am` і `windows/vs2019/libyara/libyara.vcxproj` (і `tests/docscan-project/fuzz/build_windows.ps1` репозиторію тестів — теку цілком).
 
 Допоміжні:
 
@@ -2423,19 +2444,26 @@ cirun, а з іншого модуля Go не дає брати `internal/`). �
 
 ### Тести й фазинг
 
-Основна перевірка — **CI одною кнопкою** (▷ у VS Code, `go run -C docscan-project/ci/cirun .`): збірка й усі
-тести на Маку і на ВМ Windows, push на GitHub лише після зеленого прогону. Що саме перевіряється — «Тести й фазинг» нижче
-і `docscan-project/ci/README.md`.
+<a id="test-vectors"></a>**Окремий репозиторій тестів (з 2026-12).** Тести і тестові дані винесено в публічний репозиторій
+[rifatismailov/docscan-test-vectors](https://github.com/rifatismailov/docscan-test-vectors): скрипти перевірок і малі дані
+(75 зразків, `expected-verdicts.tsv`, третій прохід, ворожі файли, фазер і його регресії) — у git, великі дані — архівами
+в релізі: `malware.7z` (950 справжніх зразків) і `seeds.7z` — AES-256 з приватним паролем (KeePassXC
+`CI/docscan-test-vectors`, у git і релізі його немає), `corpus.tar.gz` (~4 000 публічних документів). Прогін іде на окремому ПК: `host-build.ps1 -Commit <коміт> -Fuzz` збирає коміт цього проєкту (yara, пакет,
+фазер), `start-sandbox.ps1` (пароль архівів через DPAPI) запускає `run-all.ps1` у Windows Sandbox — fetch, gotest, verdicts, confine, critical, hostile,
+corpus, malware, fuzz, smoke; результат — `C:\ci\out\summary.txt`. Шкідливе ПЗ розпаковується лише в пісочниці.
+Документи замовника туди не потрапляють ніколи. Юніт-тести Go лишаються тут, поруч зі своїм кодом. Докладно — README того
+репозиторію.
+
+Шляхи в таблиці — у репозиторії тестів (`tests/docscan-project/…`), крім `ci/cirun` і `services` — вони тут.
 
 | Файл | Що робить |
 |---|---|
-| `ci/cirun/` (Go) | `main.go` — один прогін: коміт з перевіркою для публічного репозиторію (`gitops/git.go`, винятки — `skipChecks`), платформи (`platform/unix.go` / `windows.go`; `platform/gowatcher.go` — крос-збірка `docscan-watcher.exe` і `docscan-updater.exe`), хвилі й підсумок (`orchestrator/`), push; доступ до машин — `transport/` (local / SSH / WinRM); налаштування — `config/` (`config.yaml`, секрети через `Resolver`); тестові файли поза git — `assets/`; правила прогону — `rulesrc/` (`Fetch`: реліз yara-docscan-rules, перевірка підпису, розкладання в `docscan-project/rules`); реліз програми — `deploy/release.go`, `deploy/manifest.go`, `deploy/version.go`; `prepare.go` (стенди перед прогоном), `pipeline.go` / `forgejo_run.go` / `forgejo/` (конвеєр Forgejo Actions). |
-| `ci/build-test-unix.sh` | Збірка й тести на macOS / Linux: documents, critical, hostile, corpus, malware, fuzz. |
+| `ci/cirun/` (Go) | `main.go` — коміт з перевіркою для публічного репозиторію (`gitops/git.go`, винятки — `skipChecks`) і push; `release` — умова релізу (`gate.go`: зелений прогін у пісочниці) і реліз (`deploy/release.go`, `manifest.go`, `version.go`); `rules` — `rulesrc/` (реліз yara-docscan-rules, перевірка підпису, розкладання в `docscan-project/rules`); налаштування — `config/` (`config.yaml`, секрети через `Resolver`). |
 | `ci/cirun/rules_release.go`, `deploy/rules.go`, `deploy/critical.go` | Один інструмент для правил: `cirun rules-release --dir <yara-docscan-rules> [--critical <docscan-critical>] [--dry-run]` (задачі VS Code «Rules: check» — з `--dry-run`, «Rules: release») — компіляція основних правил (yarac), критичні (`CriticalFiles`: імена `critical/*.yar`; `CheckCritical`: компіляція разом через `yara --critical-rules`, прогін `tests/match` і `tests/no-match` одним `yara -r`, шляхи — з черги), пакет `DocScan-rules.zip` з `critical/` (`PrepareRules`), підпис, реліз (`Publish`). Updater ставить пакет як завжди; `compileRules` перевіряє ще й `critical\` (`compileCritical`, yara64). |
-| `services/pkg/orglists`, `services/cmd/updater/lists.go`, `listsign.go`, `listscli.go` | Списки організації: формат, `Decide`; DocScanUpdater — `lists.url` / `lists.public_keys` (підпис ключем організації, `serial` новіший, бекап `.prev`, запис `component: lists`); `docscan-updater -CheckList / -NewListKey / -SignList`. Тести — `go test ./...`, на стенді — `install_smoke.ps1`. |
-| `ci/install_smoke.ps1` | Крок стенду `install`: пакет цього коміту ставиться як на ПК (`install.ps1`, служба `DocScanWatcher`), кілька зразків у тестову теку — у вотчера мають бути записи з очікуваним вердиктом; потім `uninstall.ps1 -Purge`. |
-| `ci/combat_setup.ps1`, `combat_feed.ps1`, `combat_cleanup.ps1`, `ci/check_watcher.py` | Бойовий тест (`cirun --combat`, Windows): встановлення пакета, подача тестових файлів у теку партіями від SYSTEM, прибирання всього, що приніс тест; `check_watcher.py` звіряє записи `docscan-results.json` з очікуваним (`expected-verdicts.tsv`, `malware/expected.txt`). |
-| `ci/loadtest/` | Навантажувальний тест термінального сервера (RDP-сесії, генератор дій `loadgen.ps1`, звіт `loadtest_report.py`) — див. `DOCSCAN.md`. |
+| `services/pkg/orglists`, `services/cmd/updater/lists.go`, `listsign.go`, `listscli.go` | Списки організації: формат, `Decide`; DocScanUpdater — `lists.url` / `lists.public_keys` (підпис ключем організації, `serial` новіший, бекап `.prev`, запис `component: lists`); `docscan-updater -CheckList / -NewListKey / -SignList`. Тести — `go test ./...`, у пісочниці — `install_smoke.ps1`. |
+| `ci/install_smoke.ps1` | Етап smoke: пакет цього коміту ставиться як на ПК (`install.ps1`, служба `DocScanWatcher`), кілька зразків у тестову теку — у вотчера мають бути записи з очікуваним вердиктом; потім `uninstall.ps1 -Purge`. |
+| `ci/combat_setup.ps1`, `combat_feed.ps1`, `combat_cleanup.ps1`, `ci/check_watcher.py` | Бойовий тест на окремому стенді (зараз стендів немає; у пісочниці не йде): встановлення пакета, подача тестових файлів у теку партіями від SYSTEM, прибирання всього, що приніс тест; `check_watcher.py` звіряє записи `docscan-results.json` з очікуваним (`expected-verdicts.tsv`, `malware/expected.txt`). |
+| `ci/loadtest/` | Навантажувальний тест термінального сервера (RDP-сесії, генератор дій `loadgen.ps1`, звіт `loadtest_report.py`) — див. [Історія](#history). |
 | `ci/check_verdicts.py` / `.ps1`, `ci/expected-verdicts.tsv` | Документи: вердикт, лікування, повторний скан, оригінали — проти еталона 75 зразків (`--write` — свідома зміна еталона). |
 | `ci/check_corpus.py` | Корпуси й шкідливе ПЗ: вердикти в TSV для звірки Мак ↔ Windows; `expected.txt` — обов'язкові виявлення. |
 | `test-range/gen_test_range.py` | Генерує нешкідливі зразки: `write_docx`, `write_xlsx`, `write_zip`, `rels`, `build_cfb(stream, name)`, `build_cfb_multi`, `vba_project`, `ovba_container`, `build_lnk`, `ole10native`, `ole1_object`, `gen()` / `gen_objects()` / `gen_vba_projects()` / `gen_fp_regressions()` / `gen_archives()`. Вихід (`range/`) — не в git; потрібні файли копіюються в `test-samples/generated/`. |
@@ -2453,19 +2481,21 @@ cirun, а з іншого модуля Go не дає брати `internal/`). �
 | `test-critical/eval_sensitive.py` | Якість критичних правил: кожен документ набору — через `yara64 --critical-rules`, як на ПК; по категоріях — знайдено / пропущено (recall) і хибні (precision); `--corpus` — хибні на чистому корпусі. `--critical` — файл `.yar` або тека. Категорія правила — з імені `ORG_<КАТЕГОРІЯ>_…` або `meta.category`. |
 | `fuzz/fetch_corpus.sh`, `fuzz/make_corpus.py` | Корпус з відкритих джерел / з тестових зразків. |
 
-Перевірити зміну модуля на Mac (`docscan-project/rules/` — реліз правил, який туди розклав cirun; у git його немає):
+Перевірити зміну модуля на Mac (`docscan-project/rules/` — реліз правил з `cirun rules`; у git його немає;
+`$TV` — клон docscan-test-vectors, напр. `~/docscan-test-vectors/tests/docscan-project`):
 
 ```sh
 make -j8                                                    # збірка ./yara
+go run -C docscan-project/ci/cirun . rules                  # правила -> docscan-project/rules/
 ./yara -D -w docscan-project/rules/docscan.yar <файл>       # -D: показати всі поля модуля (факти)
 ./yara -w --docscan-json docscan-project/rules/docscan-index.yar <файл>
-python3 docscan-project/ci/check_verdicts.py --yara ./yara --rules docscan-project/rules/docscan-index.yar \
-  --samples docscan-project/test-samples/generated --expected docscan-project/ci/expected-verdicts.tsv
-sh docscan-project/fuzz/build.sh /шлях/до/теки             # фазер (потрібен brew llvm)
+python3 $TV/ci/check_verdicts.py --yara ./yara --rules docscan-project/rules/docscan-index.yar \
+  --samples $TV/test-samples/generated --expected $TV/ci/expected-verdicts.tsv
+sh $TV/fuzz/build.sh /шлях/до/теки                         # фазер (потрібен brew llvm)
 ```
 
-Новий зразок: функція в `gen_test_range.py` → файл у `test-samples/generated/` → рядок в `expected-verdicts.tsv`
-(`check_verdicts.py --write` і переглянути різницю).
+Новий зразок (у репозиторії тестів): функція в `gen_test_range.py` → файл у `test-samples/generated/` → рядок в
+`expected-verdicts.tsv` (`check_verdicts.py --write` і переглянути різницю).
 
 ---
 
@@ -2479,11 +2509,11 @@ sh docscan-project/fuzz/build.sh /шлях/до/теки             # фазе�
 3. **`docscan.c`** — оголосити: `declare_integer("xlm_macrosheets");` між `begin_declarations`/`end_declarations`,
    і перенести значення в `module_load`: `yr_set_integer(r->xlm_macrosheets, module_object, "xlm_macrosheets");`.
 4. **Якщо новий `.c` файл** — додати в `Makefile.am` (`MODULES += …`) і в три `windows/vs20{15,17,19}/libyara/libyara.vcxproj`
-   (`<ClCompile Include=…>`), а також у `fuzz/build_windows.ps1`.
+   (`<ClCompile Include=…>`), а також у `fuzz/build_windows.ps1` репозиторію тестів.
 5. **Перевірка:** `./yara -D -w docscan-project/rules/docscan.yar <зразок>` — поле має з'явитися.
 6. **Рішення** — правило в `docscan-policy.yar` (див. 11.2). Сам факт рівня не має.
-7. **Тестовий зразок** — функція в `gen_test_range.py`, файл у `test-samples/generated/`, оновити еталон
-   (`ci/expected-verdicts.tsv`).
+7. **Тестовий зразок** (репозиторій тестів) — функція в `gen_test_range.py`, файл у `test-samples/generated/`,
+   оновити еталон (`ci/expected-verdicts.tsv`).
 8. **Фазинг** — новий код розбирає ворожі дані: прогнати обидва фазери.
 
 #### Правило політики
@@ -2651,7 +2681,7 @@ Go-вотчері (`services/cmd/watcher/config.go`: `defDocExt` / `defGenExt`) 
 
 DocScan планувалося поставити на термінальний сервер (Windows Server 2019) з кількома сотнями користувачів
 по RDP. До цього watcher перевіряли лише на ПК з одним користувачем. Щоб не гадати, зібрали тестовий
-термінальний сервер і інструменти навантажувального тесту ([ci/loadtest/](ci/loadtest/)):
+термінальний сервер і інструменти навантажувального тесту (`ci/loadtest/` у репозиторії docscan-test-vectors):
 
 - тестовий сервер: Windows Server 2019 Standard, 16 vCPU, 32 ГБ, роль RD Session Host, 25 локальних
   користувачів; DocScan встановлено з GitHub-релізу з критичними правилами;
