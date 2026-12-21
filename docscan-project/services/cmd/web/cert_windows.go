@@ -197,7 +197,10 @@ func (st winCertStore) load(p paths) (tls.Certificate, error) {
 	now := time.Now()
 	for _, sc := range cs {
 		pub, ok := sc.c.PublicKey.(*ecdsa.PublicKey)
-		if !ok || now.After(sc.c.NotAfter) || sc.c.VerifyHostname(WebName) != nil {
+		if !ok ||
+			now.Before(sc.c.NotBefore) ||
+			now.After(sc.c.NotAfter) ||
+			sc.c.VerifyHostname(WebName) != nil {
 			continue
 		}
 		h, err := certKey(sc.ctx)

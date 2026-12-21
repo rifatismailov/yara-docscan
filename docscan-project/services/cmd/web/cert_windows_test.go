@@ -22,6 +22,13 @@ import (
 func TestMain(m *testing.M) {
 	certs = winCertStore{machine: false}
 	code := m.Run()
+	clearTestCerts()
+	os.Exit(code)
+}
+
+// clearTestCerts — сховище одне на всі тести (на відміну від тек t.TempDir): кожен тест починає без наших
+// сертифікатів, як на чистому ПК (testPaths).
+func clearTestCerts() {
 	if store, err := (winCertStore{machine: false}).open(); err == nil {
 		cs := ours(store)
 		for _, sc := range cs {
@@ -30,7 +37,6 @@ func TestMain(m *testing.M) {
 		freeAll(cs)
 		windows.CertCloseStore(store, 0)
 	}
-	os.Exit(code)
 }
 
 func TestCertStoreKey(t *testing.T) {

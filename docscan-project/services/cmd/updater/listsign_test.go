@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -19,7 +20,8 @@ func TestSignList(t *testing.T) {
 	if newListKeyCmd([]string{"-NewListKey", "-Out", key}) == 0 {
 		t.Fatal("NewListKey overwrote an existing key")
 	}
-	if st, _ := os.Stat(key); st.Mode().Perm()&0o077 != 0 {
+	// права 0600 — лише Unix; на Windows біти режиму нічого не значать (доступ — ACL теки)
+	if st, _ := os.Stat(key); runtime.GOOS != "windows" && st.Mode().Perm()&0o077 != 0 {
 		t.Errorf("key file readable by others: %v", st.Mode())
 	}
 	seedB, _ := os.ReadFile(key)

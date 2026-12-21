@@ -62,9 +62,13 @@ func certTemplate(now time.Time) *x509.Certificate {
 	}
 }
 
-// certKeep — сертифікат можна лишити: дійсний ще certRenew і має ім'я WebName (сертифікати до 2026-12 — без нього).
+// certKeep — сертифікат можна лишити: вже дійсний (не з датою початку в майбутньому — браузер його відкине), дійсний
+// ще certRenew і має ім'я WebName (сертифікати до 2026-12 — без нього).
 func certKeep(c *x509.Certificate, now time.Time) bool {
-	return c != nil && c.NotAfter.Sub(now) > certRenew && c.VerifyHostname(WebName) == nil
+	return c != nil &&
+		!now.Before(c.NotBefore) &&
+		c.NotAfter.Sub(now) > certRenew &&
+		c.VerifyHostname(WebName) == nil
 }
 
 // writeCertDER — публічна частина для install.ps1 (довірені кореневі), якщо її ще немає або вона інша.
