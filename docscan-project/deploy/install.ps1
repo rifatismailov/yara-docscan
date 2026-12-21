@@ -147,13 +147,13 @@ if ($Reuse) {
 $UpdCfgObj = $null
 if ($UpdateConfig) {
   try {
-    $raw = if ($UpdateConfig -match '^https?://') { (Invoke-WebRequest -UseBasicParsing $UpdateConfig -TimeoutSec 60).Content } else { Get-Content -LiteralPath $UpdateConfig -Raw }
-    $UpdCfgObj = $raw | ConvertFrom-Json
+    $UpdCfgRaw = if ($UpdateConfig -match '^https?://') { (Invoke-WebRequest -UseBasicParsing $UpdateConfig -TimeoutSec 60).Content } else { Get-Content -LiteralPath $UpdateConfig -Raw }
+    $UpdCfgObj = $UpdCfgRaw | ConvertFrom-Json
   } catch { Fail "-UpdateConfig ${UpdateConfig}: cannot read it as JSON - $($_.Exception.Message)" }
   $pkgUpd = Join-Path $Pkg "updater\docscan-updater.exe"
   if (Test-Path -LiteralPath $pkgUpd) {
     $chk = Join-Path $env:TEMP ("docscan-updater-check-" + [guid]::NewGuid() + ".json")
-    [IO.File]::WriteAllText($chk, $raw, (New-Object Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText($chk, $UpdCfgRaw, (New-Object Text.UTF8Encoding($false)))
     $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"   # the updater's stderr is its answer, not an exception
     $co = @(& $pkgUpd -CheckConfig $chk 2>&1 | % { "$_" }); $rc = $LASTEXITCODE
     $ErrorActionPreference = $eap
@@ -440,9 +440,19 @@ if ($Rules) {
   } elseif (-not (Test-Path -LiteralPath $Rules)) { Fail "-Rules: not found: $Rules" }
   $upd = "$InstallDir\updater\docscan-updater.exe"
   if (-not (Test-Path $upd)) { Fail "-Rules needs updater\docscan-updater.exe (a newer package)" }
+  # -UpdateConfig given: its extra_public_keys sign this bundle too (an organisation's rules, e.g. an Anthophila_Hive
+  # edition) - the updater checks the bundle with THAT config; updater.json itself is written later (step 8)
+  $updArgs = @("-InstallRules", $rb, "-DataDir", $DataDir, "-InstallDir", $InstallDir)
+  $rcfg = $null
+  if ($UpdCfgObj) {
+    $rcfg = Join-Path $env:TEMP ("docscan-rules-config-" + [guid]::NewGuid() + ".json")
+    [IO.File]::WriteAllText($rcfg, $UpdCfgRaw, (New-Object Text.UTF8Encoding($false)))
+    $updArgs += @("-Config", $rcfg)
+  }
   $eap = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-  $o = & $upd -InstallRules $rb -DataDir $DataDir -InstallDir $InstallDir 2>&1 | % { "$_" }
+  $o = & $upd @updArgs 2>&1 | % { "$_" }
   $rc = $LASTEXITCODE; $ErrorActionPreference = $eap
+  if ($rcfg) { Remove-Item -LiteralPath $rcfg -Force -EA SilentlyContinue }
   if ($Rules -match '^https?://') { Remove-Item $rb -EA SilentlyContinue }
   if ($rc -ne 0) { Fail "the rules bundle was not installed: $($o -join ' ')" }
   Write-Host "  $($o -join ' ')"
