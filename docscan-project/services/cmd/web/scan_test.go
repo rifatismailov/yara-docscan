@@ -142,7 +142,7 @@ func TestScanPage(t *testing.T) {
 		t.Error("delete scan not audited")
 	}
 	// browser: drives, then a folder with its files; the system disk root cannot be picked whole
-	if b := do("GET", "/scan/browse", nil).Body.String(); !strings.Contains(b, "/scan/browse?p=%2f") {
+	if b := do("GET", "/scan/browse", nil).Body.String(); !strings.Contains(b, "/scan/browse?p=") || !strings.Contains(b, sys) {
 		t.Fatalf("browser: no drives\n%s", b)
 	}
 	os.WriteFile(filepath.Join(dir, "report.docm"), []byte("x"), 0o644)
@@ -153,7 +153,7 @@ func TestScanPage(t *testing.T) {
 			t.Fatalf("browser page: no %q", s)
 		}
 	}
-	if b := do("GET", "/scan/browse?p=%2F", nil).Body.String(); strings.Contains(b, "уся ця тека") || !strings.Contains(b, "системний диск не вибирається") {
+	if b := do("GET", "/scan/browse?p="+url.QueryEscape(sys), nil).Body.String(); strings.Contains(b, "уся ця тека") || !strings.Contains(b, "системний диск не вибирається") {
 		t.Fatal("system disk root pickable")
 	}
 	// browser: nothing ticked -> the opened folder (cur); nothing at all -> a clear error, no request

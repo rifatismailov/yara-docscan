@@ -29,11 +29,11 @@ if (-not (Test-Path $sums)) { Fail "SHA256SUMS.txt is missing - run this script 
 $bad = @()
 foreach ($l in Get-Content $sums) {
   if ($l -notmatch '^([0-9a-f]{64})\s+(.+)$') { continue }
-  $rel = $Matches[2]
+  $sum = $Matches[1]; $rel = $Matches[2]   # the next -notmatch overwrites $Matches
   if ($rel -notmatch '^(bin\\|watcher\\docscan-watcher\.exe$|updater\\docscan-updater\.exe$|VERSION\.txt$)') { continue }
   $f = Join-Path $Pkg $rel
   if (-not (Test-Path -LiteralPath $f)) { $bad += "missing: $rel"; continue }
-  if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower() -ne $Matches[1]) { $bad += "modified: $rel" }
+  if ((Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower() -ne $sum) { $bad += "modified: $rel" }
 }
 if ($bad.Count) { $bad | % { Write-Host "  $_" -ForegroundColor Red }; Fail "the package is damaged or modified" }
 foreach ($f in "bin\yara64.exe", "watcher\docscan-watcher.exe", "updater\docscan-updater.exe") {
