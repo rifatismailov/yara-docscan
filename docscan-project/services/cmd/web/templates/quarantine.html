@@ -14,7 +14,7 @@
 <td class="nowrap">{{mb .Size}}</td>
 <td class="qact">
 {{if .Rec}}<form method="post" action="/quarantine/restore" class="stack">{{template "csrf" $p}}<input type="hidden" name="name" value="{{.Name}}">
-  <select name="mode" title="що додати у винятки"><option value="exact">лише цей файл</option><option value="path">будь-яка версія</option></select>
+  <span class="hint">у винятки — sha256 цього файлу</span>
   {{if ne .Rec.Disarm "quarantined"}}<label><input type="checkbox" name="replace"> замінити знешкоджену копію</label>{{end}}
   <div>{{template "confirmpw_small"}} <button class="small">↩ Повернути</button></div></form>{{end}}
 <form method="post" action="/quarantine/delete" class="row">{{template "csrf" $p}}<input type="hidden" name="name" value="{{.Name}}">

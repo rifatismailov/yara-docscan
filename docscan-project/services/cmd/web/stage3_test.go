@@ -41,7 +41,7 @@ func TestExceptionAndRestore(t *testing.T) {
 	if !strings.Contains(form, sha) || !strings.Contains(form, `name="restore" checked`) {
 		t.Fatal("exception form not prefilled from the record")
 	}
-	// a relative path is refused by the same check as the watcher's: nothing written
+	// an exception without sha256 (by path only) is refused: nothing written
 	if w := do("POST", "/exceptions/add", url.Values{"kind": {"white"}, "path": {`Desktop\OurApp.exe`}, "comment": {"x"}}); !strings.Contains(w.Body.String(), "не збережено") {
 		t.Fatalf("bad entry: %s", w.Body.String())
 	}

@@ -35,7 +35,7 @@ func readList(file string) (*orglists.List, error) {
 	return orglists.Parse(b)
 }
 
-// writeLocalList — перевірка тим самим кодом, що watcher (orglists.Parse), потім запис.
+// writeLocalList — перевірка тим самим кодом, що watcher (orglists.ParseNew: лише sha256), потім запис.
 func writeLocalList(p paths, l *orglists.List) error {
 	l.Schema, l.Serial = orglists.Schema, time.Now().Unix()
 	if l.Description == "" {
@@ -45,7 +45,7 @@ func writeLocalList(p paths, l *orglists.List) error {
 		l.Entries = []orglists.Entry{}
 	}
 	b, _ := json.MarshalIndent(l, "", "  ")
-	if _, err := orglists.Parse(b); err != nil {
+	if _, err := orglists.ParseNew(b); err != nil {
 		return err
 	}
 	os.MkdirAll(p.listsDir(), 0o755)
@@ -55,7 +55,7 @@ func writeLocalList(p paths, l *orglists.List) error {
 }
 
 func entryText(e orglists.Entry) string {
-	return fmt.Sprintf("path=%q lnk_target=%q sha256=%q comment=%q", e.Path, e.LnkTarget, e.SHA256, e.Comment)
+	return fmt.Sprintf("sha256=%q comment=%q", e.SHA256, e.Comment)
 }
 
 // addLocal — запис у винятки цього ПК і аудит.
@@ -101,15 +101,16 @@ func putBack(src, dst string, replace bool) error {
 type listView struct {
 	File, Error string
 	Entries     []orglists.Entry
+	Ignored     []string // старі записи (шлях / ціль ярлика), які більше не діють
 	Serial      int64
 }
 
 type exData struct {
 	Local, Mirror listView
-	// форма «Додати виняток» (з посилання на запис виявлення — шлях, sha256, чи файл у карантині)
-	Path, Lnk, SHA, Comment string
-	F, O                    string
-	Quarantined             bool
+	// форма «Додати виняток» (з посилання на запис виявлення — шлях для довідки, sha256, чи файл у карантині)
+	Path, SHA, Comment string
+	F, O               string
+	Quarantined        bool
 }
 
 func (s *server) view(local bool) listView {
@@ -119,7 +120,7 @@ func (s *server) view(local bool) listView {
 		v.Error = err.Error()
 		return v
 	}
-	v.Serial, v.Entries = l.Serial, l.Entries
+	v.Serial, v.Entries, v.Ignored = l.Serial, l.Entries, l.Ignored
 	return v
 }
 
@@ -130,7 +131,7 @@ func (s *server) exData() exData {
 func (s *server) exceptions(q *req) {
 	f := q.r.FormValue
 	d := s.exData()
-	d.Path, d.SHA, d.Lnk = f("path"), f("sha"), f("lnk")
+	d.Path, d.SHA = f("path"), f("sha")
 	if f("f") != "" {
 		if _, x, err := s.recordLine(f("f"), f("o")); err == nil {
 			d.F, d.O = f("f"), f("o")
@@ -148,15 +149,22 @@ func (s *server) exceptionAdd(q *req) {
 		return
 	}
 	f := q.r.FormValue
-	e := orglists.Entry{Path: strings.TrimSpace(f("path")), LnkTarget: strings.TrimSpace(f("lnk")),
-		SHA256: strings.ToLower(strings.TrimSpace(f("sha"))), Comment: strings.TrimSpace(f("comment")),
-		Added: time.Now().Format("2006-01-02"), By: q.user()}
-	if f("scope") == "path" { // будь-яка версія за цим шляхом
-		e.SHA256 = ""
+	// виняток — лише за sha256: змінений файл (нова версія) знову перевірятиметься; шлях — лише в коментарі
+	comment := strings.TrimSpace(f("comment"))
+	if p := strings.TrimSpace(f("path")); p != "" && !strings.Contains(comment, p) {
+		comment += " (" + p + ")"
 	}
-	if err := s.addLocal(q, e); err != nil {
+	e := orglists.Entry{SHA256: strings.ToLower(strings.TrimSpace(f("sha"))), Comment: comment,
+		Added: time.Now().Format("2006-01-02"), By: q.user()}
+	err := error(nil)
+	if e.SHA256 == "" {
+		err = errors.New("не збережено: потрібен sha256 файлу — виняток лише за вмістом (Get-FileHash <файл>)")
+	} else {
+		err = s.addLocal(q, e)
+	}
+	if err != nil {
 		d := s.exData()
-		d.Path, d.Lnk, d.SHA, d.Comment, d.F, d.O = e.Path, e.LnkTarget, f("sha"), e.Comment, f("f"), f("o")
+		d.Path, d.SHA, d.Comment, d.F, d.O = f("path"), f("sha"), f("comment"), f("f"), f("o")
 		d.Quarantined = f("restore") == "on"
 		s.renderErr(q, "exceptions", listsTitle, d, err)
 		return

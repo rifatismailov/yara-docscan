@@ -44,28 +44,28 @@ func TestQuarantinePage(t *testing.T) {
 		t.Fatalf("path traversal: %s", w.Header().Get("Location"))
 	}
 	// restore a removed file
-	if w := do("POST", "/quarantine/restore", url.Values{"name": {"tool.exe.0.docscan-bak"}, "mode": {"exact"}}); w.Code != http.StatusSeeOther || !fileExists(tool) {
+	if w := do("POST", "/quarantine/restore", url.Values{"name": {"tool.exe.0.docscan-bak"}, }); w.Code != http.StatusSeeOther || !fileExists(tool) {
 		t.Fatalf("restore: %s", w.Header().Get("Location"))
 	}
 	if fileExists(filepath.Join(p.quarantine(), "tool.exe.0.docscan-bak")) {
 		t.Fatal("the restored copy must leave the quarantine")
 	}
 	l, _ := readList(p.listFile(true))
-	if len(l.Entries) != 1 || l.Entries[0].Path != tool || l.Entries[0].SHA256 == "" {
+	if len(l.Entries) != 1 || l.Entries[0].SHA256 == "" || !strings.Contains(l.Entries[0].Comment, tool) {
 		t.Fatalf("exception: %+v", l.Entries)
 	}
 	// a disarmed document: only with "replace"
-	do("POST", "/quarantine/restore", url.Values{"name": {"report.docm.0.docscan-bak"}, "mode": {"path"}})
+	do("POST", "/quarantine/restore", url.Values{"name": {"report.docm.0.docscan-bak"}})
 	if b, _ := os.ReadFile(doc); string(b) != "disarmed copy" {
 		t.Fatal("replaced the disarmed copy without confirmation")
 	}
-	do("POST", "/quarantine/restore", url.Values{"name": {"report.docm.0.docscan-bak"}, "mode": {"path"}, "replace": {"on"}})
+	do("POST", "/quarantine/restore", url.Values{"name": {"report.docm.0.docscan-bak"}, "replace": {"on"}})
 	if b, _ := os.ReadFile(doc); string(b) != "original with macros" {
 		t.Fatal("the original did not replace the disarmed copy")
 	}
 	l, _ = readList(p.listFile(true))
-	if len(l.Entries) != 2 || l.Entries[1].SHA256 != "" {
-		t.Fatalf("path-only exception: %+v", l.Entries)
+	if len(l.Entries) != 2 || l.Entries[1].SHA256 == "" {
+		t.Fatalf("restored document: the exception must be by its sha256: %+v", l.Entries)
 	}
 	// delete: only with the confirmation
 	do("POST", "/quarantine/delete", url.Values{"name": {"old.lnk.0.docscan-bak"}})
