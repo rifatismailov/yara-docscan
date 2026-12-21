@@ -12,8 +12,8 @@
 #   1) downloads DocScan-windows-x64.zip and its .sha256 from the GitHub release (the latest one, or
 #      the one tagged -Version, e.g. v1.0.0) and checks the SHA256 (stops on mismatch);
 #   2) the package holds the program: bin\ (yara64.exe, yarac64.exe, VC++ runtime), watcher\, updater\,
-#      install.ps1, uninstall.ps1 - no rules: a new PC needs -Rules (the yara-docscan-rules bundle, with the
-#      critical rules in critical\); it is unpacked into a temp folder;
+#      install.ps1, uninstall.ps1 - no rules: install.ps1 gets them separately from the rules source (by default the
+#      Anthophila_Pollen edition full, with the critical rules in critical\; written encrypted); it is unpacked into a temp folder;
 #   3) runs install.ps1 from the package (it checks every file against SHA256SUMS.txt, installs to
 #      C:\Program Files\DocScan, registers the Windows service "DocScan Watcher") and removes the temp files.
 # Update: the same command; a new release on GitHub = a new version for every PC that runs it.
@@ -49,7 +49,7 @@ param(
   [switch]  $NoWeb,                 # -> install.ps1 -NoWeb (no web interface)
   [int]     $WebPort = 0,           # -> install.ps1 -WebPort (default there: 8741)
   [switch]  $NoWeb443,              # -> install.ps1 -NoWeb443 (no https://docscan.localhost/ on port 443)
-  [string]  $Rules = ""             # rules bundle (DocScan-rules-bundle.zip of a yara-docscan-rules release): file, UNC or URL -> install.ps1 -Rules
+  [string]  $Rules = ""             # own rules bundle (DocScan-rules-bundle.zip): file, UNC or URL -> install.ps1 -Rules; empty - the rules source
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # without it Invoke-WebRequest in PS 5.1 is very slow

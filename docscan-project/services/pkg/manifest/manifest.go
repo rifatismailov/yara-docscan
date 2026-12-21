@@ -33,6 +33,12 @@ const (
 // Schema — версія формату маніфесту.
 const Schema = 1
 
+// RulesKeys — ключі, яким довіряють ЛИШЕ для пакетів правил (продукт docscan-rules), не для програми:
+// Anthophila_Hive — він публікує редакції правил у github.com/rifatismailov/Anthophila_Pollen (основа правил DocScan).
+var RulesKeys = []string{
+	"ed25519:2vfxMxxGiMm8CVAnXqC173tSP3FKFOS2tMIn8YBTM5k=", // Anthophila_Hive, 2026-11
+}
+
 // OfficialKeys — публічні ключі CI DocScan (приватний — KeePassXC CI/Release/signing-key, секрет Forgejo
 // CI_SIGNING_KEY). Новий ключ додається сюди ДО того, як ним почнуть підписувати (ПК мають його знати).
 var OfficialKeys = []string{

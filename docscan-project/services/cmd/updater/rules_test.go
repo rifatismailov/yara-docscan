@@ -1,6 +1,8 @@
 package main
 
 import (
+	"docscan/services/pkg/dsenc"
+
 	"archive/zip"
 	"bytes"
 	"crypto/ed25519"
@@ -81,7 +83,7 @@ type fakeSvc struct {
 func (f *fakeSvc) Stop(string) error { return nil }
 func (f *fakeSvc) Start(string) error {
 	f.starts++
-	idx, _ := os.ReadFile(filepath.Join(f.u.rulesDir(), "docscan-index.yar"))
+	idx, _ := dsenc.ReadFile(filepath.Join(f.u.rulesDir(), "docscan-index.yar"))
 	line := "2026-11-19 12:00:00 [INFO] start: watching C:\\Users\r\n"
 	if strings.Contains(string(idx), "BROKEN") {
 		line = "2026-11-19 12:00:00 [ERROR] the rules do not compile\r\n"
@@ -101,7 +103,7 @@ func rulesEnv(t *testing.T) (*env, string, *fakeSvc, *httptest.Server) {
 	f := &fakeSvc{u: e.u}
 	e.u.svc, e.u.poll = f, 10*time.Millisecond
 	e.u.compiler = func(dir string) error {
-		if b, _ := os.ReadFile(filepath.Join(dir, "docscan-index.yar")); strings.Contains(string(b), "NOCOMPILE") {
+		if b, _ := dsenc.ReadFile(filepath.Join(dir, "docscan-index.yar")); strings.Contains(string(b), "NOCOMPILE") {
 			return os.ErrInvalid
 		}
 		return nil

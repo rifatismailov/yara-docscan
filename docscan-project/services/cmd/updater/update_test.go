@@ -107,7 +107,7 @@ func newEnv(t *testing.T, mirror string, installed string) (*env, string) {
 	cfg := &Config{Mode: "mirror", CheckEveryHours: 6, GitHub: GitHub{Repo: DefaultRepo}, Mirror: Mirror{URL: mirror},
 		Marker: Marker{File: filepath.Join(dir, "data", "update", "update.json")}}
 	e.u = &Updater{cfg: cfg, dataDir: filepath.Join(dir, "data"), installDir: inst,
-		keys: []string{"ed25519:" + base64.StdEncoding.EncodeToString(p)}, log: &logger{file: filepath.Join(dir, "data", "results", "updater.log")},
+		keys: []string{"ed25519:" + base64.StdEncoding.EncodeToString(p)}, rulesKeys: []string{"ed25519:" + base64.StdEncoding.EncodeToString(p)}, log: &logger{file: filepath.Join(dir, "data", "results", "updater.log")},
 		host: "PC", http: http.DefaultClient, lastErr: map[string]time.Time{}}
 	e.u.launch = func(pkgDir, resultFile, logFile string) error {
 		v := filepath.Base(pkgDir)

@@ -38,7 +38,7 @@ type GitHub struct {
 	Repo string `json:"repo"` // owner/repo
 }
 
-// Rules — оновлення правил (пакети релізів yara-docscan-rules) у тому ж режимі, що й програма.
+// Rules — оновлення правил (rules.go): за замовчуванням Anthophila_Pollen full (DefaultRulesMirror).
 type Rules struct {
 	Off    bool   `json:"off"`    // true — правила не оновлювати (лишаються ті, що поставив інсталятор)
 	GitHub GitHub `json:"github"` // репозиторій релізів правил
@@ -106,6 +106,11 @@ func loadConfig(path, dataDir string) (*Config, error) {
 	}
 	if c.GitHub.Repo == "" {
 		c.GitHub.Repo = DefaultRepo
+	}
+	// правила: rules.mirror.url, інакше явно вказаний rules.github.repo, інакше основа — Anthophila_Pollen full
+	// (і старі конфіги з rules.github.repo = DefaultRulesRepo, який записували інсталятори до 2026-12-21)
+	if c.Rules.Mirror.URL == "" && (c.Rules.GitHub.Repo == "" || c.Rules.GitHub.Repo == DefaultRulesRepo) {
+		c.Rules.Mirror.URL = DefaultRulesMirror
 	}
 	if c.Rules.GitHub.Repo == "" {
 		c.Rules.GitHub.Repo = DefaultRulesRepo

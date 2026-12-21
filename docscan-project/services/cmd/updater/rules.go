@@ -2,7 +2,9 @@ package main
 
 // Опис: docscan-project/DOCSCAN.md#updater — оновлення правил з відкатом.
 
-// Правила окремо від програми (репозиторій yara-docscan-rules). Реліз правил vX.Y.Z:
+// Правила окремо від програми. Основа — редакції Anthophila_Hive у github.com/rifatismailov/Anthophila_Pollen (за
+// замовчуванням full: виявлення + критичні правила, ключ manifest.RulesKeys); можна й релізи GitHub (rules.github.repo)
+// або дзеркало організації (rules.mirror.url). Реліз правил vX.Y.Z:
 //
 //	DocScan-rules.zip         самі правила (docscan-index.yar, docscan-policy.yar, file-index.yar, general\, maldoc\, VERSION.txt)
 //	                          і critical\*.yar — правила критичної інформації (третій прохід; watcher -CriticalRules)
@@ -20,6 +22,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,8 +39,12 @@ const (
 	watcherService    = "DocScanWatcher"
 )
 
-// DefaultRulesRepo — офіційний репозиторій правил.
+// DefaultRulesRepo — репозиторій релізів правил на GitHub (джерело для Anthophila_Hive; ПК беруть його, лише якщо
+// rules.github.repo вказано явно іншим або rules.mirror.url = "github").
 const DefaultRulesRepo = "rifatismailov/yara-docscan-rules"
+
+// DefaultRulesMirror — основа правил за замовчуванням: редакція full Anthophila_Pollen (виявлення + критичні правила).
+const DefaultRulesMirror = "https://raw.githubusercontent.com/rifatismailov/Anthophila_Pollen/main/full"
 
 func (u *Updater) rulesDir() string { return filepath.Join(u.installDir, "rules") }
 
@@ -59,6 +66,10 @@ func (u *Updater) rulesBase(r *Request) (string, string) {
 		if src == "marker" || src == "off" {
 			src = "github"
 		}
+	}
+	// rules.mirror.url задано (за замовчуванням — Anthophila_Pollen full): правила звідти в будь-якому режимі
+	if src == "github" && u.cfg.Rules.Mirror.URL != "" {
+		return "mirror", u.cfg.Rules.Mirror.URL
 	}
 	switch src {
 	case "github":
@@ -95,7 +106,7 @@ func (u *Updater) checkRules(r *Request, marker bool, now time.Time) Outcome {
 			return fail("rules manifest sha256 differs from the one in the marker")
 		}
 	}
-	m, keyID, err := manifest.VerifyProduct(data, string(sig), u.keys, manifest.ProductRules)
+	m, keyID, err := manifest.VerifyProduct(data, string(sig), u.rulesKeys, manifest.ProductRules)
 	if err != nil {
 		return fail("rules: %v", err)
 	}
@@ -149,7 +160,7 @@ func stageRules(m *manifest.Manifest, pkg []byte, dir string) error {
 	if int64(len(pkg)) != m.Package.Size || hex.EncodeToString(h[:]) != m.Package.SHA256 {
 		return fmt.Errorf("%s: size / sha256 differ from the signed manifest", m.Package.Name)
 	}
-	if err := unpackVerified(pkg, m, dir); err != nil {
+	if err := unpackVerified(pkg, m, dir, true); err != nil {
 		return err
 	}
 	if !exists(filepath.Join(dir, "docscan-index.yar")) {
@@ -330,6 +341,29 @@ func copyTree(src, dst string) error {
 	})
 }
 
+// bundleFiles — файли верхнього рівня DocScan-rules-bundle.zip (маніфест, підпис, пакет) з пам'яті.
+func bundleFiles(b []byte, src string, files map[string][]byte) error {
+	zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+	if err != nil {
+		return fmt.Errorf("%s: not a zip: %w", src, err)
+	}
+	for _, e := range zr.File {
+		if e.FileInfo().IsDir() || strings.ContainsAny(e.Name, `/\`) || e.UncompressedSize64 > 512<<20 {
+			continue // лише файли верхнього рівня пакета
+		}
+		rc, err := e.Open()
+		if err != nil {
+			return err
+		}
+		files[e.Name], err = io.ReadAll(io.LimitReader(rc, 512<<20))
+		rc.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // pruneRules — у rules-packages лишається лише остання версія.
 func (u *Updater) pruneRules(keep string) {
 	ents, _ := os.ReadDir(filepath.Join(u.work(), "rules-packages"))
@@ -343,9 +377,49 @@ func (u *Updater) pruneRules(keep string) {
 // installRulesFile — install.ps1 -Rules: пакет для ручного встановлення (DocScan-rules-bundle.zip або тека з
 // rules-manifest.json, rules-manifest.sig і пакетом) -> ті самі перевірки -> <InstallDir>\rules. Watcher тут
 // не чіпається: його запускає інсталятор.
+//
+// src може бути й адресою: https://…/DocScan-rules-bundle.zip — пакет завантажується в пам'ять; "source" — з джерела
+// правил конфігу (rules.mirror.url, за замовчуванням Anthophila_Pollen full; або релізи GitHub): маніфест, підпис і
+// пакет — у пам'ять. Ні пакет, ні правила відкритими на диск не потрапляють (розпаковуються одразу зашифрованими).
 func (u *Updater) installRulesFile(src string) (string, error) {
 	files := map[string][]byte{}
-	if st, err := os.Stat(src); err == nil && st.IsDir() {
+	if src == "source" {
+		kind, base := u.rulesBase(&Request{})
+		data, err := u.fetch(base, rulesManifestName, maxManifest)
+		if err != nil {
+			return "", fmt.Errorf("rules from %s (%s): %w", base, kind, err)
+		}
+		sig, err := u.fetch(base, rulesSigName, 4096)
+		if err != nil {
+			return "", fmt.Errorf("rules from %s (%s): %w", base, kind, err)
+		}
+		m, _, err := manifest.VerifyProduct(data, string(sig), u.rulesKeys, manifest.ProductRules) // до завантаження пакета
+		if err != nil {
+			return "", fmt.Errorf("rules from %s: %w", base, err)
+		}
+		pkg, err := u.fetch(base, m.Package.Name, m.Package.Size)
+		if err != nil {
+			return "", fmt.Errorf("rules from %s (%s): %w", base, kind, err)
+		}
+		files[rulesManifestName], files[rulesSigName], files[m.Package.Name] = data, sig, pkg
+		src = base
+	} else if strings.HasPrefix(src, "https://") || strings.HasPrefix(src, "http://") {
+		resp, err := u.http.Get(src)
+		if err != nil {
+			return "", err
+		}
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 600<<20))
+		resp.Body.Close()
+		if err != nil {
+			return "", err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("%s: HTTP %d", src, resp.StatusCode)
+		}
+		if err := bundleFiles(b, src, files); err != nil {
+			return "", err
+		}
+	} else if st, err := os.Stat(src); err == nil && st.IsDir() {
 		ents, _ := os.ReadDir(src)
 		for _, e := range ents {
 			if !e.IsDir() {
@@ -359,30 +433,15 @@ func (u *Updater) installRulesFile(src string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		zr, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
-		if err != nil {
-			return "", fmt.Errorf("%s: not a zip: %w", src, err)
-		}
-		for _, e := range zr.File {
-			if e.FileInfo().IsDir() || strings.ContainsAny(e.Name, `/\`) || e.UncompressedSize64 > 512<<20 {
-				continue // лише файли верхнього рівня пакета
-			}
-			rc, err := e.Open()
-			if err != nil {
-				return "", err
-			}
-			files[e.Name], err = io.ReadAll(io.LimitReader(rc, 512<<20))
-			rc.Close()
-			if err != nil {
-				return "", err
-			}
+		if err := bundleFiles(b, src, files); err != nil {
+			return "", err
 		}
 	}
 	data, sig := files[rulesManifestName], files[rulesSigName]
 	if data == nil || sig == nil {
-		return "", fmt.Errorf("%s: no %s / %s - expected DocScan-rules-bundle.zip from a yara-docscan-rules release", src, rulesManifestName, rulesSigName)
+		return "", fmt.Errorf("%s: no %s / %s - expected DocScan-rules-bundle.zip (an Anthophila_Pollen edition or a rules release)", src, rulesManifestName, rulesSigName)
 	}
-	m, keyID, err := manifest.VerifyProduct(data, string(sig), u.keys, manifest.ProductRules)
+	m, keyID, err := manifest.VerifyProduct(data, string(sig), u.rulesKeys, manifest.ProductRules)
 	if err != nil {
 		return "", err
 	}

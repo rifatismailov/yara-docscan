@@ -26,7 +26,6 @@ import (
 	"syscall"
 	"time"
 
-	"docscan/services/pkg/manifest"
 	"docscan/services/pkg/winsvc"
 )
 
@@ -68,10 +67,11 @@ func main() {
 	if *installRules != "" { // install.ps1 -Rules: без служби, результат — код виходу і рядок для інсталятора
 		cfg, err := loadConfig(*cfgPath, u.dataDir)
 		if err != nil {
-			cfg = &Config{Mode: "off"} // конфіг ще не записаний — для встановлення правил він не потрібен
+			cfg = &Config{Mode: "off"} // зламаний конфіг — правила з джерела за замовчуванням
+			cfg.Rules.Mirror.URL, cfg.Rules.GitHub.Repo = DefaultRulesMirror, DefaultRulesRepo
 		}
 		u.cfg = cfg
-		u.keys = append(append([]string{}, manifest.OfficialKeys...), cfg.ExtraPublicKeys...)
+		u.setKeys(cfg)
 		msg, err := u.installRulesFile(*installRules)
 		if err != nil {
 			u.log.Log("ERROR", "install rules %s: %v", *installRules, err)
@@ -101,7 +101,7 @@ func run(u *Updater, cfgPath string, once bool, stop <-chan os.Signal) int {
 		return 1
 	}
 	u.cfg = cfg
-	u.keys = append(append([]string{}, manifest.OfficialKeys...), cfg.ExtraPublicKeys...)
+	u.setKeys(cfg)
 	u.log.Log("INFO", "start: mode %s, installed %s, rules %s%s, every %gh, window %q", cfg.Mode, orNone(u.installed()), orNone(u.installedRules()),
 		map[bool]string{true: " (rule updates off)", false: ""}[cfg.Rules.Off], cfg.CheckEveryHours, cfg.Window)
 	if !programUpdates {
@@ -128,7 +128,7 @@ func run(u *Updater, cfgPath string, once bool, stop <-chan os.Signal) int {
 				u.log.Log("ERROR", "config changed but is not valid, the previous one stays: %v", err)
 			} else {
 				cfg, u.cfg = c, c
-				u.keys = append(append([]string{}, manifest.OfficialKeys...), c.ExtraPublicKeys...)
+				u.setKeys(c)
 				u.log.Log("INFO", "config reloaded: mode %s, every %gh, window %q, lists %q", c.Mode, c.CheckEveryHours, c.Window, c.Lists.URL)
 			}
 		}
