@@ -12,6 +12,7 @@ import (
 )
 
 func testPaths(t *testing.T) paths {
+	clearTestCerts()
 	d := t.TempDir()
 	p := paths{data: filepath.Join(d, "data"), install: filepath.Join(d, "prog")}
 	for _, x := range []string{p.web(), p.results(), filepath.Join(p.install, "rules")} {

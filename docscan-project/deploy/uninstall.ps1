@@ -52,7 +52,9 @@ Write-Host "task '$TaskName' removed"
 $wc = @(Get-ChildItem Cert:\LocalMachine\Root | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" })
 if ($wc.Count) { $wc | Remove-Item -EA SilentlyContinue; Write-Host "web certificate removed from the trusted root certificates" }
 $wc = @(Get-ChildItem Cert:\LocalMachine\My | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" })
-if ($wc.Count) { $wc | Remove-Item -DeleteKey -EA SilentlyContinue; Write-Host "web certificate and its key removed from the computer's certificate store" }
+# -DeleteKey - a parameter of the certificate provider: with pipeline input PowerShell 5.1 looks for it in the provider
+# of the CURRENT folder (FileSystem) and fails; a Cert:\ path in -LiteralPath makes it known
+if ($wc.Count) { $wc | % { Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($_.Thumbprint)" -DeleteKey -EA SilentlyContinue }; Write-Host "web certificate and its key removed from the computer's certificate store" }
 
 # remove our <localfile> from the agent's ossec.conf
 $ossecConf = "${env:ProgramFiles(x86)}\ossec-agent\ossec.conf"

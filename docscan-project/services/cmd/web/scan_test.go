@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"docscan/services/pkg/drives"
 )
 
 func TestScanPage(t *testing.T) {
@@ -51,11 +53,20 @@ func TestScanPage(t *testing.T) {
 	if w := do("POST", "/scan/start", url.Values{"kind": {"path"}, "pick": {filepath.Join(dir, "nope")}}); w.Code == 303 {
 		t.Fatal("missing path accepted")
 	}
-	// documents on the local disks
+	// documents on the local disks: the system disk of this OS (C:\ on Windows, / elsewhere)
+	sys := ""
+	for _, d := range drives.List() {
+		if d.System {
+			sys = d.Root
+		}
+	}
+	if sys == "" {
+		t.Fatal("no system disk in drives.List()")
+	}
 	if w := do("POST", "/scan/start", url.Values{"kind": {"docs"}}); !strings.Contains(w.Body.String(), "хоча б один локальний диск") {
 		t.Fatal("docs scan without a disk accepted")
 	}
-	do("POST", "/scan/start", url.Values{"kind": {"docs"}, "docs_root": {"/", "/not-a-disk"}})
+	do("POST", "/scan/start", url.Values{"kind": {"docs"}, "docs_root": {sys, "/not-a-disk"}})
 	reqs, _ = filepath.Glob(filepath.Join(sd, "request-*docs.json"))
 	if len(reqs) != 1 {
 		t.Fatalf("docs request: %v", reqs)
@@ -63,16 +74,16 @@ func TestScanPage(t *testing.T) {
 	b, _ = os.ReadFile(reqs[0])
 	q = wScanReq{}
 	json.Unmarshal(b, &q)
-	if len(q.Paths) != 1 || q.Paths[0] != "/" {
+	if len(q.Paths) != 1 || q.Paths[0] != sys {
 		t.Fatalf("docs request %+v", q)
 	}
 	// no full scan of everything: the old kind, a whole local disk (path or drive button) are refused
 	before, _ := filepath.Glob(filepath.Join(sd, "request-*.json"))
 	do("POST", "/scan/start", url.Values{"kind": {"full"}})
-	if w := do("POST", "/scan/start", url.Values{"kind": {"path"}, "pick": {"/"}}); !strings.Contains(w.Body.String(), "цілий системний диск") {
+	if w := do("POST", "/scan/start", url.Values{"kind": {"path"}, "pick": {sys}}); !strings.Contains(w.Body.String(), "цілий системний диск") {
 		t.Fatal("whole local disk accepted as a path")
 	}
-	if w := do("POST", "/scan/start", url.Values{"kind": {"drive"}, "root": {"/"}}); !strings.Contains(w.Body.String(), "знімний") {
+	if w := do("POST", "/scan/start", url.Values{"kind": {"drive"}, "root": {sys}}); !strings.Contains(w.Body.String(), "знімний") {
 		t.Fatal("local disk accepted by the drive button")
 	}
 	if after, _ := filepath.Glob(filepath.Join(sd, "request-*.json")); len(after) != len(before) {

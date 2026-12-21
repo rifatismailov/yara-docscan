@@ -18,6 +18,9 @@ import (
 	"time"
 )
 
+// clearTestCerts — файли сертифіката лежать у теці тесту (t.TempDir): прибирати нічого (Windows — cert_windows_test.go).
+func clearTestCerts() {}
+
 func TestCertWebName(t *testing.T) {
 	p := testPaths(t)
 	if _, _, err := ensureCert(p, time.Now()); err != nil {

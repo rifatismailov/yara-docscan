@@ -31,6 +31,20 @@ foreach ($l in Get-Content "$Repo\docscan-project\ci\expected-verdicts.tsv") {
 Remove-Item $Work -Recurse -Force -EA SilentlyContinue
 New-Item -ItemType Directory -Force "$Work\pkg", $inbox | Out-Null
 Expand-Archive $Package "$Work\pkg" -Force
+# the unpacked package against its SHA256SUMS.txt: right after unpacking and again before make-portable.ps1 (which
+# checks the same) - a difference says WHEN a file changed (unpacking / something on the stand during the run)
+function Test-PkgSums($when) {
+  $bad = @()
+  foreach ($l in Get-Content "$Work\pkg\SHA256SUMS.txt") {
+    if ($l -notmatch '^([0-9a-f]{64})\s+(.+)$') { continue }
+    $f = Join-Path "$Work\pkg" $Matches[2]
+    if (-not (Test-Path -LiteralPath $f)) { $bad += "missing $($Matches[2])"; continue }
+    $h = (Get-FileHash -LiteralPath $f -Algorithm SHA256).Hash.ToLower()
+    if ($h -ne $Matches[1]) { $i = Get-Item -LiteralPath $f; $bad += "$($Matches[2]) $h $($i.Length) bytes, written $($i.LastWriteTime.ToString('s'))" }
+  }
+  if ($bad.Count) { Fail "package ${when}: files differ from SHA256SUMS.txt: $($bad -join ' | ')" } else { "package ${when}: all files match SHA256SUMS.txt" }
+}
+Test-PkgSums "after unpacking"
 "package: " + (Get-Content "$Work\pkg\VERSION.txt" -TotalCount 1)
 
 # exceptions of the organisation: our own program is not scanned (sha256); any other file goes to the YARA rules.
@@ -208,8 +222,12 @@ try {
     $csrf = [regex]::Match($x.r.Content, 'name="csrf" value="([^"]+)"').Groups[1].Value
     $r = Invoke-WebRequest -UseBasicParsing "$u/mode" -WebSession $x.s -Method Post -Body @{ csrf = $csrf; mode = "detect" } -TimeoutSec 15
     $res.noconfirm = "$($r.BaseResponse.ResponseUri)"
-    $r = Invoke-WebRequest -UseBasicParsing "$u/mode" -WebSession $x.s -Method Post -Body @{ csrf = $csrf; mode = "detect"; confirm_pw = $pw } -TimeoutSec 30
+    # installed with -DetectOnly: "detect" would be "not changed" (no change - no watcher-settings record); to the full
+    # mode and back, both with the password
+    $r = Invoke-WebRequest -UseBasicParsing "$u/mode" -WebSession $x.s -Method Post -Body @{ csrf = $csrf; mode = "full"; confirm_pw = $pw } -TimeoutSec 30
     $res.confirm = "$($r.BaseResponse.ResponseUri)"
+    $r = Invoke-WebRequest -UseBasicParsing "$u/mode" -WebSession $x.s -Method Post -Body @{ csrf = $csrf; mode = "detect"; confirm_pw = $pw } -TimeoutSec 30
+    $res.back = "$($r.BaseResponse.ResponseUri)"
     $res.cookie = "$(($x.s.Cookies.GetCookies([Uri]$u) | ? { $_.Name -eq 'docscan_session' }).Value)"
   }
 } catch { $res.error = $_.Exception.Message }
@@ -230,6 +248,7 @@ try {
         if ($o.own -ne 200 -or -not $o.page) { Fail "web: an administrator cannot sign in from the own Windows session (UAC filtered token): $($o.own)" }
         if ("$($o.noconfirm)" -notmatch 'err=') { Fail "web: a dangerous action (mode) without the Windows password was done" }
         if ("$($o.confirm)" -match 'err=' -or -not $o.confirm) { Fail "web: the mode change with the right Windows password was refused" }
+        if ("$($o.back)" -match 'err=' -or -not $o.back) { Fail "web: the mode change back to Detect only was refused" }
         # the same session cookie from ANOTHER Windows session (this one): refused
         if (-not $o.cookie) { Fail "web: no session cookie from the browser check" }
         else {
@@ -237,7 +256,9 @@ try {
           $q.CookieContainer = New-Object Net.CookieContainer
           $q.CookieContainer.Add((New-Object Net.Cookie("docscan_session", $o.cookie, "/", "127.0.0.1")))
           $q.AllowAutoRedirect = $false
-          try { $qr = $q.GetResponse(); $qc = [int]$qr.StatusCode; $qr.Close() } catch { $qc = [int]$_.Exception.Response.StatusCode }
+          # a .NET method call: PowerShell wraps the WebException (MethodInvocationException) - the response is inside
+          try { $qr = $q.GetResponse(); $qc = [int]$qr.StatusCode; $qr.Close() }
+          catch { $we = $_.Exception; while ($we -and -not ($we -is [Net.WebException])) { $we = $we.InnerException }; $qc = if ($we -and $we.Response) { [int]$we.Response.StatusCode } else { 0 } }
           if ($qc -ne 403) { Fail "web: the session of docscan-sm-adm was accepted from another Windows session: $qc (expected 403)" }
         }
       }
@@ -385,6 +406,7 @@ if ($Rules) {
   New-Item -ItemType Directory -Force $pd | Out-Null
   Copy-Item "$Repo\docscan-project\test-samples\generated\$doc" $pd
   $sha0 = (Get-FileHash "$pd\$doc").Hash
+  Test-PkgSums "before make-portable"
   $mo = & powershell -NoProfile -ExecutionPolicy Bypass -File "$Work\pkg\make-portable.ps1" -Target $usb -Rules $Rules 2>&1 | % { "$_" }
   if ($LASTEXITCODE -or -not (Test-Path "$usb\docscan.exe")) { Fail "make-portable.ps1: $(($mo | Select -Last 3) -join ' | ')" }
   else {

@@ -773,7 +773,8 @@ if (-not $NoWeb -and (Test-Path -LiteralPath $webExe)) {
   Step "web interface off$(if ($NoWeb) { ' (-NoWeb)' } else { ' (not in this package)' }): service $WebSvc removed"
   Stop-Service -Name $WebSvc -Force -EA SilentlyContinue; sc.exe delete $WebSvc | Out-Null
   Get-ChildItem Cert:\LocalMachine\Root | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" } | Remove-Item -EA SilentlyContinue
-  Get-ChildItem Cert:\LocalMachine\My | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" } | Remove-Item -DeleteKey -EA SilentlyContinue
+  # -DeleteKey with a Cert:\ path (by pipeline PowerShell 5.1 does not know the parameter - see uninstall.ps1)
+  Get-ChildItem Cert:\LocalMachine\My | ? { $_.Subject -like "CN=DocScan Web 127.0.0.1*" } | % { Remove-Item -LiteralPath "Cert:\LocalMachine\My\$($_.Thumbprint)" -DeleteKey -EA SilentlyContinue }
 }
 
 # --- 10. the DocScan commands in the machine PATH: docscan-web -InitTLS, docscan-watcher -ScanPath E:\,

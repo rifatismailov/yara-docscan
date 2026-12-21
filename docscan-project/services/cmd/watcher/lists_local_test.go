@@ -14,7 +14,8 @@ func TestExceptions(t *testing.T) {
 	dir := t.TempDir()
 	desk := filepath.Join(dir, "Desktop")
 	os.MkdirAll(desk, 0o755)
-	d := strings.ReplaceAll(desk, `/`, `\\`)
+	// шлях у JSON: кожен роздільник (/ на Mac, \ на Windows) — як \\ (екранований \)
+	d := strings.ReplaceAll(strings.ReplaceAll(desk, `\`, `/`), `/`, `\\`)
 	white := filepath.Join(dir, "whitelist.json")
 	os.WriteFile(white, []byte(`{"schema":1,"entries":[{"path":"`+d+`\\Accounting.exe","comment":"accounting"}]}`), 0o644)
 	lg := &Logger{a: &appender{file: filepath.Join(dir, "watcher.log"), maxBytes: 1 << 20, keep: 1}}
