@@ -82,14 +82,6 @@ func (r *Resolver) Get(ref string) (string, error) {
 	return "", fmt.Errorf("%q: unknown secret reference (keepassxc:, hosts:, env:)", ref)
 }
 
-// User — ім'я користувача підключення: user з конфігу або значення user_ref.
-func (r *Resolver) User(c Connection) (string, error) {
-	if c.User != "" {
-		return c.User, nil
-	}
-	return r.Get(c.UserRef)
-}
-
 func (r *Resolver) loadHosts() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()

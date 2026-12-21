@@ -1,7 +1,7 @@
 package main
 
 // Вхід обліковим записом Windows лише адміністратора і лише з його сеансу (перевірку пароля підміняє fakeAccounts,
-// власника браузера — fakeOwner; справжні LogonUser і таблицю TCP перевіряє ci/install_smoke.ps1 на стенді) і
+// власника браузера — fakeOwner; справжні LogonUser і таблицю TCP перевіряє install_smoke.ps1 у пісочниці, docscan-test-vectors) і
 // пароль ще раз для небезпечних дій.
 
 import (

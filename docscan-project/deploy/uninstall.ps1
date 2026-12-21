@@ -36,7 +36,7 @@ foreach ($s in "DocScanUpdater", $SvcName, "DocScanWeb") {
   }
 }
 Get-Process docscan-updater, docscan-web -EA SilentlyContinue | Stop-Process -Force -EA SilentlyContinue
-# "DocScan Watcher Go" = the load-test task of ci\loadtest\rds_watcher_swap.ps1 (before install.ps1 ran the Go watcher)
+# "DocScan Watcher Go" = the old load-test task (rds_watcher_swap.ps1, now in docscan-test-vectors) (before install.ps1 ran the Go watcher)
 foreach ($t in $TaskName, "DocScan Watcher Go") { Stop-ScheduledTask -TaskName $t -EA SilentlyContinue }
 # the watcher processes: the Go build or the PowerShell script (matched by process name, not by any command line)
 Get-CimInstance Win32_Process | ? { $_.Name -eq 'docscan-watcher.exe' -or ($_.Name -eq 'powershell.exe' -and $_.CommandLine -like "*docscan-watcher.ps1*") } |

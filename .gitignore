@@ -96,25 +96,18 @@ tests/mapper
 /.claude/
 /attack-vectors
 /docscan-project/vendor-sources/
-/docscan-project/test-samples/provided/
-/docscan-project/test-range/samples/
+# tests and test data live in github.com/rifatismailov/docscan-test-vectors; customer samples never anywhere public
+/docscan-project/test-samples/
+/docscan-project/test-range/
+/docscan-project/test-critical/
+/docscan-project/fuzz/
 *.docscan-bak
 *.docscan-tmp
-# upstream rule "test-*[^.c]" hides these dirs; re-include, then re-exclude live samples
-!/docscan-project/test-range/
-!/docscan-project/test-samples/
-# output of gen_test_range.py: copies of test-samples/generated (only the needed ones are copied there)
-/docscan-project/test-range/range/
-/docscan-project/fuzz/external/
 /docscan-project/dist/
 
 # Python bytecode
 __pycache__/
 *.pyc
-
-# DocScan critical-mode tests (the upstream test-* pattern above is for test binaries)
-!/docscan-project/test-critical/
-!/docscan-project/test-critical/*.py
 
 # VS Code: only the shared tasks file is versioned
 !/.vscode/

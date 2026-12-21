@@ -1,9 +1,7 @@
 {
-  // DocScan: Cmd+Shift+B = "DocScan CI": commit, build + tests, push to GitHub if green - NO release.
-  // ▷ (Code Runner, .vscode/settings.json) = the same + GitHub release vX.Y.Z.
-  // Both end after the Mac check and the start of the Forgejo run: the stands, the report, the push and the release
-  // go on in Forgejo by themselves (the result is in the Forgejo run).
-  // Terminal > Run Task... also has the local-only build/test.
+  // DocScan: Cmd+Shift+B = "DocScan: commit + push" (safety check for the public repo, then git push to GitHub).
+  // Tests are NOT here: the full run (malware, fuzzing, install) is in github.com/rifatismailov/docscan-test-vectors,
+  // on the test PC in Windows Sandbox. A release only from a package whose sandbox run is green ("DocScan: release").
   "version": "2.0.0",
   "tasks": [
     {
@@ -23,7 +21,7 @@
       "problemMatcher": []
     },
     {
-      "label": "DocScan CI",
+      "label": "DocScan: commit + push",
       "type": "shell",
       "command": "go run -C docscan-project/ci/cirun .",
       "group": { "kind": "build", "isDefault": true },
@@ -31,48 +29,34 @@
       "problemMatcher": []
     },
     {
-      // the CI server (Proxmox / Forgejo) is off: this Mac builds and tests on the first reachable Windows candidate
-      // of config.yaml (win10-2); a test run only - no push, no release
-      "label": "DocScan CI local, no server (win10-2)",
+      // the folder: DocScan-<version>.zip (C:\ci\build\dist), build.json (C:\ci\build), summary.txt (C:\ci\out) of the test PC
+      "label": "DocScan: release (vX.Y.Z, last number +1) from a green sandbox run",
       "type": "shell",
-      "command": "go run -C docscan-project/ci/cirun . --local",
+      "command": "go run -C docscan-project/ci/cirun . release ${input:releaseDir}",
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
       "problemMatcher": []
     },
     {
-      "label": "DocScan CI without publishing (the server is not changed)",
+      "label": "DocScan: release, minor (v1.0.x -> v1.1.0) from a green sandbox run",
       "type": "shell",
-      "command": "go run -C docscan-project/ci/cirun .",
+      "command": "go run -C docscan-project/ci/cirun . release ${input:releaseDir} --bump minor",
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
       "problemMatcher": []
     },
     {
-      "label": "DocScan CI + GitHub release (vX.Y.Z, last number +1)",
+      "label": "DocScan: check config, secrets, GitHub",
       "type": "shell",
-      "command": "go run -C docscan-project/ci/cirun . --release",
+      "command": "go run -C docscan-project/ci/cirun . --plan",
       "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
       "problemMatcher": []
-    },
+    }
+  ],
+  "inputs": [
     {
-      "label": "DocScan CI + GitHub release, minor (v1.0.x -> v1.1.0)",
-      "type": "shell",
-      "command": "go run -C docscan-project/ci/cirun . --release --bump minor",
-      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
-      "problemMatcher": []
-    },
-    {
-      "label": "DocScan CI (no fuzzing)",
-      "type": "shell",
-      "command": "go run -C docscan-project/ci/cirun . --fuzz 0",
-      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
-      "problemMatcher": []
-    },
-    {
-      "label": "DocScan local: build + tests on this Mac (no push)",
-      "type": "shell",
-      "command": "FUZZ_SECONDS=120 sh docscan-project/ci/build-test-unix.sh",
-      "presentation": { "reveal": "always", "panel": "dedicated", "clear": true },
-      "problemMatcher": []
+      "id": "releaseDir",
+      "type": "promptString",
+      "description": "folder with DocScan-<version>.zip, build.json and summary.txt of the green sandbox run",
+      "default": "${userHome}/docscan-ci/release-in"
     }
   ]
 }

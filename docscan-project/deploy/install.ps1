@@ -213,7 +213,7 @@ if ($WatcherEngine -eq "go" -and -not (Test-Path (Join-Path $Pkg "watcher\docsca
 }
 
 # --- 2. stop the previous version ---
-# "DocScan Watcher Go" = the load-test task of ci\loadtest\rds_watcher_swap.ps1 - replaced by the normal task now
+# "DocScan Watcher Go" = the old load-test task (rds_watcher_swap.ps1, now in docscan-test-vectors) - replaced by the normal task now
 $oldTasks = @($TaskName, "DocScan Watcher Go") | ? { Get-ScheduledTask -TaskName $_ -EA SilentlyContinue }
 $oldSvc = Get-Service -Name $SvcName -EA SilentlyContinue
 $UpdSvc = "DocScanUpdater"
