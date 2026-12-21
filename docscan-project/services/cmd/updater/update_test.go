@@ -301,3 +301,22 @@ func TestCheckConfigFile(t *testing.T) {
 		t.Error("a missing file must be an error")
 	}
 }
+
+// збірка з тестового ПК (VERSION.txt без vX.Y.Z) сама не «оновлюється» до релізу (це був би крок назад);
+// за маркером агента — так, як завжди
+func TestDevBuildNotDowngraded(t *testing.T) {
+	srv := serve(nil)
+	defer srv.Close()
+	e, seed := newEnv(t, srv.URL, "")
+	os.WriteFile(filepath.Join(e.u.installDir, "VERSION.txt"), []byte("DocScan 20261221-58fe5a47\r\nyara64 4.6.0\r\n"), 0o644)
+	rel := makeRelease(t, seed, "v1.0.4")
+	srv.Config.Handler = serve(rel).Config.Handler
+	e.installOK["v1.0.4"] = true
+
+	if o := e.u.check(&Request{}, false, time.Now()); o.Status != "current" || !strings.Contains(o.Message, "development build") {
+		t.Fatalf("periodic check of a dev build: %+v", o)
+	}
+	if o := e.u.check(&Request{}, true, time.Now()); o.Status != "started" || o.To != "v1.0.4" {
+		t.Fatalf("marker on a dev build: %+v", o)
+	}
+}
