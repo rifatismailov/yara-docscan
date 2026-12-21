@@ -8,20 +8,17 @@
 //	  "serial": 20261121120000,          // номер версії (ставить docscan-updater -SignList; для ручних списків — не обов'язково)
 //	  "description": "...",
 //	  "entries": [
-//	    {"path": "C:\\Users\\*\\Desktop\\App*.lnk", "lnk_target": "\\\\fileserver\\BIN\\", "comment": "App"},
 //	    {"sha256": "<64 hex>", "comment": "наша внутрішня програма"}
 //	  ]
 //	}
 //
-// Поля запису (потрібне хоча б одне; якщо кілька — файл має збігтися з УСІМА):
+// Виняток — ЛИШЕ за вмістом файлу: sha256 (Get-FileHash <файл>). Змінений файл має інший хеш і знову перевіряється.
+// Винятків за шляхом (path) і за ціллю ярлика (lnk_target) немає з 2026-12-22: вони пропускали без перевірки будь-який
+// файл, покладений у таку теку. Старі підписані списки з такими записами читаються (Parse): записи без sha256
+// відкидаються (List.Ignored — у журнал), path / lnk_target поруч із sha256 не враховуються; нові списки (ParseNew:
+// -SignList, -CheckList, веб) їх не приймають.
 //
-//	path        де лежить файл: повний шлях з маскою; * — будь-що в межах однієї теки, ** — будь-яка глибина
-//	            ("**\" — нуль або більше тек: C:\Users\*\Downloads\**\*.exe бере і Downloads\a.exe, і Downloads\x\a.exe),
-//	            ? — один символ
-//	lnk_target  куди веде ярлик (.lnk): мережева тека \\сервер\шара\ (не цілий сервер)
-//	sha256      вміст файлу (хеш)
-//
-// comment / added / by — для людей (навіщо, коли, хто). Регістр літер не важливий.
+// comment / added / by — для людей (навіщо, коли, хто). Регістр літер хешу не важливий.
 package orglists
 
 // Опис: docscan-project/DOCSCAN.md#lists — формат і перевірка списків (спільне для всіх служб).
@@ -32,7 +29,6 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
-	"sync"
 )
 
 // Schema — версія формату.
@@ -44,10 +40,27 @@ type List struct {
 	Serial      int64   `json:"serial,omitempty"`
 	Description string  `json:"description,omitempty"`
 	Entries     []Entry `json:"entries"`
+	// Ignored — що з файлу не діє (старі записи path / lnk_target): для журналу; у файл не пишеться
+	Ignored []string `json:"-"`
 }
 
-// Entry — один запис списку.
+// Entry — один запис списку: виняток за sha256.
 type Entry struct {
+	SHA256  string `json:"sha256"`
+	Comment string `json:"comment,omitempty"`
+	Added   string `json:"added,omitempty"`
+	By      string `json:"by,omitempty"`
+}
+
+// rawList / rawEntry — що може прийти у файлі (старі списки мали ще path / lnk_target).
+type rawList struct {
+	Schema      int        `json:"schema"`
+	Serial      int64      `json:"serial,omitempty"`
+	Description string     `json:"description,omitempty"`
+	Entries     []rawEntry `json:"entries"`
+}
+
+type rawEntry struct {
 	Path      string `json:"path,omitempty"`
 	LnkTarget string `json:"lnk_target,omitempty"`
 	SHA256    string `json:"sha256,omitempty"`
@@ -56,205 +69,77 @@ type Entry struct {
 	By        string `json:"by,omitempty"`
 }
 
-var (
-	shaRe   = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	absRe   = regexp.MustCompile(`^(?:[a-z]:\\|\\[^\\])`) // C:\... або (macOS / Linux, після заміни / на \) \tmp\...
-	globMu  sync.Mutex
-	globMap = map[string]*regexp.Regexp{}
-)
+var shaRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// Parse — суворе читання: невідоме поле, інша схема, неправильний запис — помилка з номером запису. Виняток не може
-// бути надто широким: не «всі файли теки», не цілий сервер.
+// Parse — суворе читання: невідоме поле, інша схема, неправильний sha256 — помилка з номером запису. Старі записи
+// path / lnk_target не діють: без sha256 — відкидаються, поруч із sha256 — не враховуються (List.Ignored).
 func Parse(b []byte) (*List, error) {
 	d := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(b, []byte("\xef\xbb\xbf"))))
 	d.DisallowUnknownFields()
-	var l List
-	if err := d.Decode(&l); err != nil {
+	var r rawList
+	if err := d.Decode(&r); err != nil {
 		return nil, fmt.Errorf("not valid JSON of this format: %w", err)
 	}
 	if d.More() {
 		return nil, fmt.Errorf("extra data after the JSON object")
 	}
-	if l.Schema != Schema {
-		return nil, fmt.Errorf(`"schema" must be %d (got %d)`, Schema, l.Schema)
+	if r.Schema != Schema {
+		return nil, fmt.Errorf(`"schema" must be %d (got %d)`, Schema, r.Schema)
 	}
-	if l.Serial < 0 {
+	if r.Serial < 0 {
 		return nil, fmt.Errorf(`"serial" must not be negative`)
 	}
-	for i := range l.Entries {
-		if err := checkEntry(&l.Entries[i]); err != nil {
-			return nil, fmt.Errorf("entries[%d]: %w", i, err)
+	l := &List{Schema: r.Schema, Serial: r.Serial, Description: r.Description, Entries: []Entry{}}
+	for i, e := range r.Entries {
+		old := e.Path != "" || e.LnkTarget != ""
+		if e.SHA256 == "" {
+			if !old {
+				return nil, fmt.Errorf(`entries[%d]: give "sha256" (Get-FileHash <file>)`, i)
+			}
+			l.Ignored = append(l.Ignored, fmt.Sprintf("entries[%d] (%s): no sha256 - exceptions by path / shortcut target are not supported any more", i, oldText(e)))
+			continue
 		}
+		sha := strings.ToLower(strings.TrimSpace(e.SHA256))
+		if !shaRe.MatchString(sha) {
+			return nil, fmt.Errorf("entries[%d]: sha256 %q: expected 64 hex characters (Get-FileHash <file>)", i, e.SHA256)
+		}
+		if old {
+			l.Ignored = append(l.Ignored, fmt.Sprintf("entries[%d]: %s ignored - the exception is by sha256 only", i, oldText(e)))
+		}
+		l.Entries = append(l.Entries, Entry{SHA256: sha, Comment: e.Comment, Added: e.Added, By: e.By})
 	}
-	return &l, nil
+	return l, nil
 }
 
-func checkEntry(e *Entry) error {
-	if e.Path == "" && e.LnkTarget == "" && e.SHA256 == "" {
-		return fmt.Errorf(`give "path", "lnk_target" and/or "sha256"`)
+// ParseNew — для нового списку (підпис -SignList, перевірка -CheckList, веб): записи path / lnk_target — помилка.
+func ParseNew(b []byte) (*List, error) {
+	l, err := Parse(b)
+	if err == nil && len(l.Ignored) > 0 {
+		err = fmt.Errorf("%s", l.Ignored[0])
 	}
-	if e.SHA256 != "" {
-		e.SHA256 = strings.ToLower(strings.TrimSpace(e.SHA256))
-		if !shaRe.MatchString(e.SHA256) {
-			return fmt.Errorf("sha256 %q: expected 64 hex characters (Get-FileHash <file>)", e.SHA256)
-		}
-	}
+	return l, err
+}
+
+func oldText(e rawEntry) string {
+	var p []string
 	if e.Path != "" {
-		p := norm(e.Path)
-		if !absRe.MatchString(p) {
-			return fmt.Errorf(`path %q: expected a full path like C:\Users\*\Desktop\App*.lnk`, e.Path)
-		}
-		for _, s := range strings.Split(p, `\`) {
-			if s == "." || s == ".." {
-				return fmt.Errorf(`path %q: no "." or ".." parts`, e.Path)
-			}
-		}
-		name := p[strings.LastIndex(p, `\`)+1:]
-		if strings.Trim(name, "*?.") == "" {
-			return fmt.Errorf("path %q: an exception cannot allow every file of a folder - name the files (App*.lnk, setup.exe)", e.Path)
-		}
-		e.Path = strings.TrimSpace(e.Path)
+		p = append(p, fmt.Sprintf("path %q", e.Path))
 	}
 	if e.LnkTarget != "" {
-		t := norm(e.LnkTarget)
-		if !strings.HasPrefix(t, `\\`) {
-			return fmt.Errorf(`lnk_target %q: expected a network folder \\server\share\`, e.LnkTarget)
-		}
-		if strings.ContainsAny(t, `:*?"<>|`) {
-			return fmt.Errorf(`lnk_target %q: no : * ? " < > | (no masks here)`, e.LnkTarget)
-		}
-		parts := strings.Split(strings.TrimSuffix(t[2:], `\`), `\`)
-		for _, s := range parts {
-			if s == "" || s == "." || s == ".." {
-				return fmt.Errorf(`lnk_target %q: empty, "." or ".." part`, e.LnkTarget)
-			}
-		}
-		if len(parts) < 2 {
-			return fmt.Errorf(`lnk_target %q: an exception needs a share (\\server\share\), not a whole server`, e.LnkTarget)
-		}
-		e.LnkTarget = `\\` + strings.Join(parts, `\`) + `\`
+		p = append(p, fmt.Sprintf("lnk_target %q", e.LnkTarget))
 	}
-	return nil
+	return strings.Join(p, ", ")
 }
 
-// norm — для порівняння: "/" -> "\", нижній регістр, без пробілів по краях.
-func norm(s string) string {
-	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(s), "/", `\`))
-}
-
-// MatchPath — шлях файлу p підходить під маску pattern (* — у межах теки, ** — будь-яка глибина, ? — один символ).
-func MatchPath(pattern, p string) bool {
-	return glob(norm(pattern)).MatchString(norm(p))
-}
-
-func glob(pat string) *regexp.Regexp {
-	globMu.Lock()
-	defer globMu.Unlock()
-	if re, ok := globMap[pat]; ok {
-		return re
+// Allow — номер першого запису з хешем sha (-1 — немає).
+func Allow(l *List, sha string) int {
+	if l == nil || sha == "" {
+		return -1
 	}
-	var b strings.Builder
-	b.WriteString("^")
-	for i := 0; i < len(pat); i++ {
-		switch c := pat[i]; c {
-		case '*':
-			if i+2 < len(pat) && pat[i+1] == '*' && pat[i+2] == '\\' {
-				b.WriteString(`(?:.*\\)?`) // "**\" — нуль або більше тек: Downloads\**\*.exe бере і Downloads\a.exe
-				i += 2
-			} else if i+1 < len(pat) && pat[i+1] == '*' {
-				b.WriteString(`.*`)
-				i++
-			} else {
-				b.WriteString(`[^\\]*`)
-			}
-		case '?':
-			b.WriteString(`[^\\]`)
-		default:
-			// pat[i:i+1], НЕ string(c): string(байт) — це руна з таким номером, тож кожен байт кирилиці (UTF-8 —
-			// два байти на літеру) ставав іншим символом, і маска з кирилицею не збігалась навіть сама з собою
-			// (виняток «...\МАРКЕТИНГ\...\app.exe» не діяв)
-			b.WriteString(regexp.QuoteMeta(pat[i : i+1]))
-		}
-	}
-	b.WriteString("$")
-	re := regexp.MustCompile(b.String())
-	globMap[pat] = re
-	return re
-}
-
-// MatchTarget — ціль ярлика target лежить у мережевій теці prefix (нормалізований запис lnk_target, з "\" у кінці).
-// Ціль з "." / ".." частинами не підходить ні до чого: ними можна вийти з теки.
-func MatchTarget(prefix, target string) bool {
-	t := norm(target)
-	if !strings.HasPrefix(t, `\\`) {
-		return false
-	}
-	for _, s := range strings.Split(t[2:], `\`) {
-		if s == "." || s == ".." {
-			return false
-		}
-	}
-	return strings.HasPrefix(t, norm(prefix))
-}
-
-// File — файл, який перевіряється: шлях, хеш і (лише для ярликів, за потреби) його ціль.
-type File struct {
-	Path   string
-	SHA256 string
-	Target func() string // ціль ярлика; викликається лише коли запис має lnk_target (нею треба просканувати ярлик)
-}
-
-// IsLnk — файл — ярлик.
-func (f File) IsLnk() bool { return strings.HasSuffix(strings.ToLower(f.Path), ".lnk") }
-
-// Match — файл збігається з УСІМА полями запису.
-func (e *Entry) Match(f File, target *string) bool {
-	if e.SHA256 != "" && !strings.EqualFold(e.SHA256, f.SHA256) {
-		return false
-	}
-	if e.Path != "" && !MatchPath(e.Path, f.Path) {
-		return false
-	}
-	if e.LnkTarget != "" {
-		if !f.IsLnk() || f.Target == nil {
-			return false
-		}
-		if *target == "\x00" { // ще не дізнавались
-			*target = f.Target()
-		}
-		if !MatchTarget(e.LnkTarget, *target) {
-			return false
-		}
-	}
-	return true
-}
-
-// Allow — перший запис винятків, з яким файл збігається: (номер запису, ціль ярлика, якщо її дізнавались; -1 — немає).
-func Allow(l *List, f File) (int, string) {
-	if l == nil {
-		return -1, ""
-	}
-	target := "\x00"
 	for i := range l.Entries {
-		if l.Entries[i].Match(f, &target) {
-			if target == "\x00" {
-				target = ""
-			}
-			return i, target
+		if strings.EqualFold(l.Entries[i].SHA256, sha) {
+			return i
 		}
 	}
-	return -1, ""
-}
-
-// NeedsTarget — у списку є записи з lnk_target (тоді ярлик треба спершу просканувати без лікування, щоб узнати ціль).
-func NeedsTarget(l *List) bool {
-	if l == nil {
-		return false
-	}
-	for _, e := range l.Entries {
-		if e.LnkTarget != "" {
-			return true
-		}
-	}
-	return false
+	return -1
 }

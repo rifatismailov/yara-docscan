@@ -66,7 +66,7 @@ func signListCmd(args []string) int {
 	b, err := os.ReadFile(*file)
 	if err == nil {
 		var l *orglists.List
-		if l, err = orglists.Parse(b); err == nil {
+		if l, err = orglists.ParseNew(b); err == nil { // a new list: exceptions by sha256 only
 			var serial int64
 			if serial, err = signList(l, *file, *key); err == nil {
 				fmt.Printf("OK: %s serial %d, signature %s.sig\n", *file, serial, *file)

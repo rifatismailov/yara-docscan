@@ -105,9 +105,9 @@ func TestListsUpdate(t *testing.T) {
 	noSerial := `{"schema": 1, "entries": [{"sha256": "` + strings.Repeat("c", 64) + `"}]}`
 	_, sNo := signed(t, orgSeed, noSerial)
 	reject("signed without serial", noSerial, sNo)
-	bad := `{"schema": 1, "serial": 300, "entries": [{"path": "C:\\Users\\*\\Downloads\\*.*"}]}`
+	bad := `{"schema": 1, "serial": 300, "entries": [{"sha256": "1234"}]}`
 	_, sBad := signed(t, orgSeed, bad)
-	reject("valid signature, invalid list (white list allowing every file of a folder)", bad, sBad)
+	reject("valid signature, invalid list (bad sha256)", bad, sBad)
 	srv.del("whitelist.json.sig")
 	srv.put("whitelist.json", []byte(w2))
 	e.u.lastErr = map[string]time.Time{}

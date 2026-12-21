@@ -364,11 +364,7 @@ func (w *Watcher) scanFile(path, evt string, wk *worker, o scanOpts) *Record {
 		size := st.Size()
 		r.DocFile.Size = &size
 		if size > int64(w.c.MaxSizeMB)*1024*1024 {
-			// too big to scan; exceptions by path / shortcut target still apply (INFO instead of SKIPPED); sha256
-			// entries need the hash - not computed for such files
-			if w.applyLists(r, path, "", wk) {
-				return
-			}
+			// too big to scan (exceptions are by sha256 only - the hash is not computed for such files)
 			r.Verdict = "SKIPPED"
 			r.Errors = append(r.Errors, fmt.Sprintf("size > %dMB", w.c.MaxSizeMB))
 			return

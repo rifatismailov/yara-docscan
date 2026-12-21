@@ -8,9 +8,9 @@ package main
 // Два джерела, діють разом: список організації з дзеркала (whitelist.json, ставить docscan-updater) і локальні
 // винятки цього ПК (whitelist.local.json, веде веб-інтерфейс; дзеркало їх не перезаписує).
 //
-// Ціль ярлика (lnk_target) знає лише модуль docscan: якщо в списку є такі записи, ярлик спершу сканується БЕЗ
-// лікування, ціль береться зі звіту (evidence.lnk_target). Файли перечитуються, щойно змінились (перезапуск не
-// потрібен); зламаний файл не застосовується — лишається попередня справна версія, у watcher.log — ERROR.
+// Виняток — лише за sha256 файлу (orglists). Записи старих списків за шляхом / ціллю ярлика не діють (у watcher.log —
+// WARN). Файли перечитуються, щойно змінились (перезапуск не потрібен); зламаний файл не застосовується — лишається
+// попередня справна версія, у watcher.log — ERROR.
 
 import (
 	"os"
@@ -126,6 +126,9 @@ func (l *Lists) reload(f *listFile) {
 		if lst, err = orglists.Parse(b); err == nil {
 			f.ok, l.changed = lst, true
 			l.log.Log("INFO", "exceptions: %s - %d entries (serial %d)", f.path, len(lst.Entries), lst.Serial)
+			for _, ig := range lst.Ignored {
+				l.log.Log("WARN", "exceptions: %s: %s", f.path, ig)
+			}
 			return
 		}
 	}
@@ -138,47 +141,25 @@ func (l *Lists) reload(f *listFile) {
 
 // ListHit — виняток, за яким файл не сканувався (у записі для Wazuh: "list").
 type ListHit struct {
-	List      string `json:"list"`             // white
-	Source    string `json:"source,omitempty"` // mirror (список організації) | local (цього ПК, веб-інтерфейс)
-	Entry     int    `json:"entry"`            // номер запису (з 0) у своєму файлі
-	By        string `json:"by"`               // які поля збіглися: path, lnk_target, sha256
-	Comment   string `json:"comment,omitempty"`
-	LnkTarget string `json:"lnk_target,omitempty"` // ціль ярлика, якщо її перевіряли
+	List    string `json:"list"`             // white
+	Source  string `json:"source,omitempty"` // mirror (список організації) | local (цього ПК, веб-інтерфейс)
+	Entry   int    `json:"entry"`            // номер запису (з 0) у своєму файлі
+	By      string `json:"by"`               // що збіглося: sha256
+	Comment string `json:"comment,omitempty"`
 }
 
 // applyLists — винятки ДО сканування. true — файл під винятком (сканування не потрібне, вердикт INFO).
-func (w *Watcher) applyLists(r *Record, path, sha string, wk *worker) bool {
+func (w *Watcher) applyLists(r *Record, path, sha string, _ *worker) bool {
 	white := w.lists.get()
 	if white == nil {
 		return false
 	}
-	f := orglists.File{Path: path, SHA256: sha}
-	if f.IsLnk() && orglists.NeedsTarget(white) {
-		f.Target = func() string { // ціль ярлика знає модуль docscan: скан БЕЗ лікування
-			so := w.invokeScan(path, false, false, false, wk)
-			if so.ds != nil {
-				return so.ds.Evidence.LnkTarget
-			}
-			return ""
-		}
-	}
-	i, target := orglists.Allow(white, f)
+	i := orglists.Allow(white, sha)
 	if i < 0 {
 		return false
 	}
-	e := white.Entries[i]
-	var by []string
-	if e.Path != "" {
-		by = append(by, "path")
-	}
-	if e.LnkTarget != "" {
-		by = append(by, "lnk_target")
-	}
-	if e.SHA256 != "" {
-		by = append(by, "sha256")
-	}
 	src, idx := w.lists.source(i)
-	r.List = &ListHit{List: "white", Source: src, Entry: idx, By: strings.Join(by, "+"), Comment: e.Comment, LnkTarget: target}
+	r.List = &ListHit{List: "white", Source: src, Entry: idx, By: "sha256", Comment: white.Entries[i].Comment}
 	r.Verdict = "INFO"
 	return true
 }

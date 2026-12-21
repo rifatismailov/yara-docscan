@@ -1,19 +1,16 @@
 {{define "exceptions"}}{{template "head" .}}
 {{$p := .}}{{with .Data}}
 <h1>Винятки</h1>
-<p class="hint">Файли, які DocScan <b>не перевіряє</b>: програма за шляхом, ярлик на мережеву теку, конкретний файл за sha256.
-Усе інше перевіряється правилами YARA. Записи організації приходять з дзеркала (лише перегляд), записи цього ПК додаються тут.
-Виняток не може охопити всі файли теки — лише конкретні програми чи маски імен.</p>
+<p class="hint">Файли, які DocScan <b>не перевіряє</b> — лише конкретні файли за вмістом (sha256). Змінений файл (нова версія
+програми, відредагований документ) має інший хеш і знову перевіряється. Винятків за шляхом чи текою немає. Записи організації
+приходять з дзеркала (лише перегляд), записи цього ПК додаються тут.</p>
 <p class="crumbs"><a href="#add">Додати виняток</a> · <a href="#local">Цього ПК</a> · <a href="#mirror">Організації</a></p>
 
 <section class="card" id="add"><h2>Додати виняток</h2>
 <form method="post" action="/exceptions/add" class="stack">{{template "csrf" $p}}
   <input type="hidden" name="f" value="{{.F}}"><input type="hidden" name="o" value="{{.O}}">
-  <label class="lbl">шлях (маска: * — у межах теки, ** — будь-яка глибина) <input name="path" value="{{.Path}}" placeholder="C:\Users\*\Desktop\OurApp*.exe"></label>
-  <label class="lbl">sha256 (вміст файлу; порожньо — за шляхом) <input name="sha" value="{{.SHA}}"></label>
-  {{if .SHA}}<label><input type="radio" name="scope" value="exact" checked> лише цей файл (шлях + sha256): нова версія програми знову перевірятиметься</label>
-  <label><input type="radio" name="scope" value="path"> будь-яка версія за цим шляхом</label>{{end}}
-  <label class="lbl">ціль ярлика (лише для .lnk: мережева тека \\сервер\шара\) <input name="lnk" value="{{.Lnk}}"></label>
+  <label class="lbl">sha256 файлу (Get-FileHash &lt;файл&gt;) <input name="sha" value="{{.SHA}}" required pattern="[0-9a-fA-F]{64}"></label>
+  {{if .Path}}<input type="hidden" name="path" value="{{.Path}}"><p class="hint">файл: <span class="path">{{.Path}}</span> (лише для коментаря)</p>{{end}}
   <label class="lbl">коментар (навіщо) <input name="comment" value="{{.Comment}}" required></label>
   {{if .Quarantined}}<label><input type="checkbox" name="restore" checked> повернути файл з карантину на місце</label>{{end}}
   {{template "confirmpw"}}
@@ -24,8 +21,9 @@
 <section class="card" id="local"><h2>Цього ПК</h2>
 {{with .Local}}
 {{if .Error}}<p class="error">{{.File}}: {{.Error}}</p>{{end}}
-{{if .Entries}}<table><tr><th>шлях</th><th>sha256</th><th>ціль ярлика</th><th>коментар</th><th>додано</th><th></th></tr>
-{{range $i, $e := .Entries}}<tr><td class="path">{{$e.Path}}</td><td><code>{{short $e.SHA256 16}}</code></td><td class="path">{{$e.LnkTarget}}</td><td>{{$e.Comment}}</td><td class="nowrap hint">{{$e.Added}} {{$e.By}}</td>
+{{range .Ignored}}<p class="hint">не діє: {{.}}</p>{{end}}
+{{if .Entries}}<table><tr><th>sha256</th><th>коментар</th><th>додано</th><th></th></tr>
+{{range $i, $e := .Entries}}<tr><td><code>{{short $e.SHA256 16}}</code></td><td>{{$e.Comment}}</td><td class="nowrap hint">{{$e.Added}} {{$e.By}}</td>
 <td class="act"><form method="post" action="/exceptions/remove">{{template "csrf" $p}}<input type="hidden" name="i" value="{{$i}}">{{template "confirmpw_small"}} <button class="small danger" title="Прибрати">✕</button></form></td></tr>{{end}}
 </table>{{else}}<p class="hint">Записів немає.</p>{{end}}
 {{end}}
@@ -34,8 +32,9 @@
 <section class="card" id="mirror"><h2>Організації <span class="hint">з дзеркала, лише перегляд{{if .Mirror.Serial}} · версія {{.Mirror.Serial}}{{end}}</span></h2>
 {{with .Mirror}}
 {{if .Error}}<p class="error">{{.File}}: {{.Error}}</p>{{end}}
-{{if .Entries}}<table><tr><th>шлях</th><th>sha256</th><th>ціль ярлика</th><th>коментар</th></tr>
-{{range .Entries}}<tr><td class="path">{{.Path}}</td><td><code>{{short .SHA256 16}}</code></td><td class="path">{{.LnkTarget}}</td><td class="hint">{{.Comment}}</td></tr>{{end}}
+{{range .Ignored}}<p class="hint">не діє: {{.}}</p>{{end}}
+{{if .Entries}}<table><tr><th>sha256</th><th>коментар</th></tr>
+{{range .Entries}}<tr><td><code>{{short .SHA256 16}}</code></td><td class="hint">{{.Comment}}</td></tr>{{end}}
 </table>{{else}}<p class="hint">Немає.</p>{{end}}
 {{end}}
 </section>

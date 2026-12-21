@@ -143,6 +143,9 @@ func (u *Updater) checkList(file string, from int64) (string, bool) {
 	if l.Serial == from {
 		return fmt.Sprintf("%s serial %d - up to date", file, from), true
 	}
+	for _, ig := range l.Ignored { // an old signed list: entries by path / shortcut target do nothing
+		u.log.Log("WARN", "lists %s serial %d: %s", file, l.Serial, ig)
+	}
 	if l.Serial < from {
 		return fmt.Sprintf("serial %d is older than the installed %d - not installed (an old list again?)", l.Serial, from), false
 	}

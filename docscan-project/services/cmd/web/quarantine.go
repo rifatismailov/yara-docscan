@@ -203,11 +203,8 @@ func (s *server) quarantineRestore(q *req) {
 		}
 		replace = true
 	}
-	// 1) запис у винятки: шлях + sha256 (або лише шлях), 2) файл на місце
-	e := orglists.Entry{Path: dst, SHA256: it.SHA, Comment: "restored from the quarantine: " + it.Orig, Added: time.Now().Format("2006-01-02"), By: q.user()}
-	if q.r.FormValue("mode") == "path" {
-		e.SHA256 = ""
-	}
+	// 1) запис у винятки: sha256 цього файлу (змінена версія знову перевірятиметься), 2) файл на місце
+	e := orglists.Entry{SHA256: it.SHA, Comment: "restored from the quarantine: " + it.Orig + " (" + dst + ")", Added: time.Now().Format("2006-01-02"), By: q.user()}
 	if err := s.addLocal(q, e); err != nil {
 		s.back(q, "/quarantine", "не повернуто: "+err.Error())
 		return

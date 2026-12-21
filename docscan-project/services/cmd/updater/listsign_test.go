@@ -30,7 +30,7 @@ func TestSignList(t *testing.T) {
 		t.Fatal(err)
 	}
 	bl := filepath.Join(dir, "whitelist.json")
-	os.WriteFile(bl, []byte(`{"schema": 1, "entries": [{"path": "C:\\Program Files\\Accounting\\acc.exe"}, {"lnk_target": "\\\\srv\\BIN\\"}]}`), 0o644)
+	os.WriteFile(bl, []byte(`{"schema": 1, "entries": [{"sha256": "`+strings.Repeat("a", 64)+`"}, {"sha256": "`+strings.Repeat("b", 64)+`", "comment": "acc.exe"}]}`), 0o644)
 	if signListCmd([]string{"-SignList", bl, "-Key", key}) != 0 {
 		t.Fatal("SignList failed")
 	}
@@ -63,9 +63,9 @@ func TestSignList(t *testing.T) {
 		t.Error("-Kind black accepted")
 	}
 	bad := filepath.Join(dir, "bad.json")
-	os.WriteFile(bad, []byte(`{"schema": 1, "entries": [{"lnk_target": "\\\\evil-srv\\"}]}`), 0o644)
+	os.WriteFile(bad, []byte(`{"schema": 1, "entries": [{"path": "C:\\Program Files\\Accounting\\acc.exe"}]}`), 0o644)
 	if signListCmd([]string{"-SignList", bad, "-Key", key}) == 0 {
-		t.Error("an exception for a whole server signed")
+		t.Error("an exception by path signed (exceptions are by sha256 only)")
 	}
 	t.Setenv("DOCSCAN_LISTS_KEY", "")
 	if signListCmd([]string{"-SignList", bl}) == 0 {
