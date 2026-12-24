@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"docscan/services/pkg/dsenc"
+	"docscan/services/pkg/safefs"
 )
 
 // ---- the record written to docscan-results.json (one JSON per line, read by the Wazuh agent) ----
@@ -480,7 +481,14 @@ func quarantine(path, dir string) error {
 			break
 		}
 	}
-	data, err := os.ReadFile(path)
+	// by one checked handle (pkg/safefs): a junction / link put in place of the file or a folder of its path does
+	// not make SYSTEM read or delete another file
+	src, err := safefs.Open(path, false)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	data, err := src.ReadAll()
 	if err != nil {
 		return err
 	}
@@ -496,7 +504,7 @@ func quarantine(path, dir string) error {
 		os.Remove(dst)
 		return err
 	}
-	return os.Remove(path)
+	return src.Delete()
 }
 
 // log line of a scan: "<verdict> <category> <path>  <what>" (the CI checks and the load-test report parse it)

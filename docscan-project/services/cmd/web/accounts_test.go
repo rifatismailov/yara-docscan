@@ -154,7 +154,7 @@ func TestConfirmDangerous(t *testing.T) {
 		{"/exceptions/add", url.Values{"path": {`C:\x\*.exe`}, "comment": {"test"}}},
 		{"/quarantine/delete", url.Values{"name": {"x"}, "confirm": {"on"}}},
 		{"/updates", url.Values{"mode": {"off"}}},
-		{"/scan/start", url.Values{"kind": {"path"}, "path": {p.data}, "action": {"delete"}, "confirm": {"on"}}},
+		{"/scan/start", url.Values{"kind": {"path"}, "cur": {p.data}, "action": {"delete"}, "confirm": {"on"}}},
 	} {
 		for _, pw := range []string{"", "wrong"} {
 			tc.form.Set(confirmField, pw)

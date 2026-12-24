@@ -196,19 +196,17 @@ func (s *server) scanStart(q *req) {
 		return
 	}
 	fail := func(e error) { s.renderErr(q, "scan", "Сканування", s.scanData(), e) }
-	kind := q.r.FormValue("kind")
-	sq := wScanReq{By: q.user()}
-	switch q.r.FormValue("action") {
-	case "detect":
-		sq.Detect = true
-	case "delete":
-		sq.Delete = true
+	in, err := parseScanStart(q.r) // forms.go: вид, дія, шляхи — лише відомі значення
+	if err != nil {
+		fail(err)
+		return
 	}
-	switch kind {
+	sq := wScanReq{By: q.user(), Detect: in.Action == "detect", Delete: in.Action == "delete"}
+	switch in.Kind {
 	case "docs": // документи на вибраних локальних дисках
 		sq.Kind = "docs"
 		pick := map[string]bool{}
-		for _, r := range q.r.Form["docs_root"] {
+		for _, r := range in.DocsRoots {
 			pick[r] = true
 		}
 		for _, d := range drives.List() {
@@ -221,7 +219,7 @@ func (s *server) scanStart(q *req) {
 			return
 		}
 	case "drive": // знімний — увесь носій; не системний локальний (D:\) — усі файли; системний — ні
-		root := q.r.FormValue("root")
+		root := in.Root
 		for _, d := range drives.List() {
 			if d.Root != root {
 				continue
@@ -240,12 +238,7 @@ func (s *server) scanStart(q *req) {
 		sq.Paths = []string{root}
 	case "path": // провідник: позначені теки / файли; нічого не позначено — уся відкрита тека (cur)
 		sq.Kind = "path"
-		picks := q.r.Form["pick"]
-		if len(picks) == 0 && q.r.FormValue("cur") != "" {
-			picks = []string{q.r.FormValue("cur")}
-		}
-		for _, l := range picks {
-			l = strings.TrimSpace(l)
+		for _, l := range in.Picks {
 			if len(l) == 2 && l[1] == ':' {
 				l += `\`
 			}
@@ -278,7 +271,7 @@ func (s *server) scanStart(q *req) {
 			return
 		}
 	}
-	if sq.Delete && q.r.FormValue("confirm") != "on" {
+	if sq.Delete && !in.Confirm {
 		c := scanConfirm{What: what}
 		for k, vs := range q.r.PostForm {
 			if k == "csrf" || k == "confirm" || k == confirmField {

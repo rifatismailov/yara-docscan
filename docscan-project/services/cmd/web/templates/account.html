@@ -1,7 +1,8 @@
 {{define "login"}}<!doctype html>
 <html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Вхід · DocScan</title><link rel="stylesheet" href="/static/style.css"></head>
+<title>Вхід · DocScan</title>{{template "icons"}}<link rel="stylesheet" href="/static/style.css"></head>
 <body class="ops loginpage"><main class="login">
+<img class="bee big" src="/static/bee.png" alt="" width="560" height="338">
 <div class="brand big"><span class="hex">⬡</span> DOCSCAN<b>//WEB</b></div>
 <div class="ver">{{.Host}} · веб-інтерфейс цього ПК</div>
 {{with .Data}}

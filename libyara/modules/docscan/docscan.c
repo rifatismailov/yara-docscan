@@ -160,6 +160,8 @@ begin_declarations
     declare_integer("encrypted");       //   1 — запис захищений паролем
   end_struct_array("archive_entries");
   declare_integer("number_of_archive_entries");
+  declare_integer("archive_skipped");       // записи, не перевірені через ліміти (глибина, бюджет, розмір, кількість)
+  declare_integer("archive_path_traversal");  // записи з іменем поза текою архіву ("..", абсолютний шлях, диск)
   declare_integer("archive_truncated");  // 1 — записів було більше, ніж DOCSCAN_MAX_ARCHIVE
   declare_integer("archive_encrypted"); // кількість записів, захищених паролем
   declare_integer("zip_unreadable");    // ZIP, який не вдалося відкрити (імена прочитано з його каталогу)
@@ -513,6 +515,8 @@ int module_load(
   }
   yr_set_integer(r->n_archive_entries, module_object, "number_of_archive_entries");
   yr_set_integer(r->archive_truncated, module_object, "archive_truncated");
+  yr_set_integer(r->archive_skipped, module_object, "archive_skipped");
+  yr_set_integer(r->archive_path_traversal, module_object, "archive_path_traversal");
   yr_set_integer(r->archive_encrypted, module_object, "archive_encrypted");
   yr_set_integer(r->zip_unreadable, module_object, "zip_unreadable");
   {

@@ -66,24 +66,6 @@ static FILE* ds_fopen(const char* path, const char* mode)
   return _wfopen(wp, wm);
 }
 
-// remove() для шляху UTF-8. 0 -- успіх, -1 -- помилка.
-static int ds_remove(const char* path)
-{
-  wchar_t wp[DS_PATH_MAX];
-  return to_wide(path, wp, DS_PATH_MAX) ? _wremove(wp) : -1;
-}
-
-// rename() для шляхів UTF-8. Як і _wrename, НЕ перезаписує наявний файл to. 0 -- успіх.
-static int ds_rename(const char* from, const char* to)
-{
-  wchar_t wf[DS_PATH_MAX], wt[DS_PATH_MAX];
-  if (
-    !to_wide(from, wf, DS_PATH_MAX)
-    || !to_wide(to, wt, DS_PATH_MAX)
-  )
-    return -1;
-  return _wrename(wf, wt);
-}
 #else
 #define ds_fopen fopen
 #define ds_remove remove
@@ -111,6 +93,20 @@ static int read_file(const char* path, unsigned char** out, size_t* out_len)
   return 0;
 }
 
+// Ім'я файлу без каталогу: усе після останнього '/' або '\' (вказівник усередину path).
+static const char* base_name(const char* path)
+{
+  const char* b = path;
+  for (const char* p = path; *p; p++)
+    if (
+      *p == '/'
+      || *p == '\\'
+    )
+      b = p + 1;
+  return b;
+}
+
+#if !defined(_WIN32)  // на Windows -- через дескриптор (docscan_disarm_apply_ex)
 // Записує buf[0..len) у файл (створює / обрізає). 0 -- лише якщо записано все і fclose успішний
 // (fclose скидає буфери, тож помилка запису на диск може проявитись саме там).
 static int write_file(const char* path, const void* buf, size_t len)
@@ -130,19 +126,6 @@ static int file_exists(const char* path)
   if (f)
     fclose(f);
   return f != NULL;
-}
-
-// Ім'я файлу без каталогу: усе після останнього '/' або '\' (вказівник усередину path).
-static const char* base_name(const char* path)
-{
-  const char* b = path;
-  for (const char* p = path; *p; p++)
-    if (
-      *p == '/'
-      || *p == '\\'
-    )
-      b = p + 1;
-  return b;
 }
 
 // Копіює оригінал, перш ніж його чіпати. Якщо задано backup_dir, копія отримує там унікальне ім'я
@@ -205,6 +188,8 @@ static int backup(const char* path, const char* backup_dir)
   free(b);
   return rc;
 }
+
+#endif
 
 // Дописує s до рядка дій dst (розмір sz) через кому: "a" -> "a,b". Якщо місця немає -- обрізає / пропускає.
 static void append(char* dst, size_t sz, const char* s)
@@ -851,6 +836,298 @@ int docscan_disarm_plan(const unsigned char* data, size_t len, const docscan_dis
   return DOCSCAN_DISARM_NONE;
 }
 
+#if defined(_WIN32)
+// ---- Windows: файлові операції лише через дескриптор (служба SYSTEM у теках користувача) ----
+// Чому: шлях до файлу розбирається заново при кожному виклику. Користувач, якому належить тека, може між
+// перевіркою і записом замінити теку на junction (на \RPC Control + symlink менеджера об'єктів -- це можна без
+// прав адміністратора), і тоді SYSTEM видалив би або записав би системний файл. Тому: файл відкривається
+// один раз без переходу за reparse point, перевіряється (звичайний файл, одне посилання, кінцевий шлях
+// дескриптора -- саме той, що в path), і далі все -- через цей дескриптор: читання копії, видалення, заміна.
+
+// \\?\C:\x -> C:\x, \\?\UNC\srv\x -> \\srv\x
+static void strip_long_prefix(wchar_t* s)
+{
+  if (wcsncmp(s, L"\\\\?\\UNC\\", 8) == 0)
+    memmove(s + 2, s + 8, (wcslen(s + 8) + 1) * sizeof(wchar_t));
+  else if (wcsncmp(s, L"\\\\?\\", 4) == 0)
+    memmove(s, s + 4, (wcslen(s + 4) + 1) * sizeof(wchar_t));
+}
+
+// Повний довгий шлях з імен (без розкриття junction): з ним порівнюється кінцевий шлях дескриптора.
+static int named_path(const wchar_t* wp, wchar_t* out, DWORD n)
+{
+  wchar_t full[DS_PATH_MAX];
+  DWORD l = GetFullPathNameW(wp, DS_PATH_MAX, full, NULL);
+  if (l == 0 || l >= DS_PATH_MAX)
+    return 0;
+  DWORD m = GetLongPathNameW(full, out, n);
+  if (m == 0 || m >= n)
+    wcscpy(out, full);
+  strip_long_prefix(out);
+  return 1;
+}
+
+// Дескриптор h -- звичайний файл з одним посиланням саме за шляхом wp (без junction / symlink посередині).
+// bi -- відомості про файл (може бути NULL).
+static int handle_safe(HANDLE h, const wchar_t* wp, BY_HANDLE_FILE_INFORMATION* bi)
+{
+  FILE_ATTRIBUTE_TAG_INFO tag;
+  BY_HANDLE_FILE_INFORMATION b;
+  wchar_t fin[DS_PATH_MAX], exp[DS_PATH_MAX];
+  if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag)) ||
+      (tag.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0)
+    return 0;
+  if (!GetFileInformationByHandle(h, &b) || b.nNumberOfLinks != 1)
+    return 0;
+  DWORD l = GetFinalPathNameByHandleW(h, fin, DS_PATH_MAX, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  if (l == 0 || l >= DS_PATH_MAX)
+    return 0;
+  strip_long_prefix(fin);
+  if (!named_path(wp, exp, DS_PATH_MAX) || CompareStringOrdinal(fin, -1, exp, -1, TRUE) != CSTR_EQUAL)
+    return 0;
+  if (bi != NULL)
+    *bi = b;
+  return 1;
+}
+
+static void id_from(const BY_HANDLE_FILE_INFORMATION* b, docscan_file_id* id)
+{
+  id->valid = 1;
+  id->volume = b->dwVolumeSerialNumber;
+  id->index = ((unsigned long long) b->nFileIndexHigh << 32) | b->nFileIndexLow;
+  id->size = ((unsigned long long) b->nFileSizeHigh << 32) | b->nFileSizeLow;
+  id->mtime = ((unsigned long long) b->ftLastWriteTime.dwHighDateTime << 32) | b->ftLastWriteTime.dwLowDateTime;
+}
+
+int docscan_file_identity(const char* path, docscan_file_id* id)
+{
+  wchar_t wp[DS_PATH_MAX];
+  memset(id, 0, sizeof(*id));
+  if (!to_wide(path, wp, DS_PATH_MAX))
+    return -1;
+  HANDLE h = CreateFileW(wp, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  if (h == INVALID_HANDLE_VALUE)
+    return -1;
+  BY_HANDLE_FILE_INFORMATION b;
+  if (handle_safe(h, wp, &b))
+    id_from(&b, id);
+  else
+    id->valid = -1;
+  CloseHandle(h);
+  return 0;
+}
+
+static int delete_by_handle(HANDLE h)
+{
+  FILE_DISPOSITION_INFO d;
+  d.DeleteFile = TRUE;
+  return SetFileInformationByHandle(h, FileDispositionInfo, &d, sizeof(d)) ? 0 : -1;
+}
+
+static int write_all(HANDLE h, const unsigned char* p, size_t n)
+{
+  while (n > 0)
+  {
+    DWORD chunk = n > (1u << 30) ? (1u << 30) : (DWORD) n, w = 0;
+    if (!WriteFile(h, p, chunk, &w, NULL) || w == 0)
+      return -1;
+    p += w;
+    n -= w;
+  }
+  return 0;
+}
+
+// Новий файл wp (CREATE_NEW: наявний файл чи посилання з цим ім'ям не відкривається), перевірений handle_safe;
+// якщо він опинився деінде (junction у шляху) -- одразу видаляється. INVALID_HANDLE_VALUE: GetLastError() --
+// ERROR_FILE_EXISTS (ім'я зайняте) або інша помилка.
+static HANDLE create_checked(const wchar_t* wp)
+{
+  HANDLE h = CreateFileW(wp, GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES, 0, NULL, CREATE_NEW,
+                         FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  if (h == INVALID_HANDLE_VALUE)
+    return h;
+  if (!handle_safe(h, wp, NULL))
+  {
+    delete_by_handle(h);
+    CloseHandle(h);
+    SetLastError(ERROR_ACCESS_DENIED);
+    return INVALID_HANDLE_VALUE;
+  }
+  return h;
+}
+
+// Резервна копія вмісту data (уже прочитаного з дескриптора оригіналу): у backup_dir -- <name>.<n>.docscan-bak,
+// без backup_dir -- <path>.docscan-bak (зайняте -- <path>.<n>.docscan-bak). Ніколи не перезаписує наявний файл.
+static int backup_data(const char* path, const char* backup_dir, const unsigned char* data, size_t n)
+{
+  const void* wb;
+  size_t wn;
+  void* tofree;
+  if (docscan_enc_store_buf(data, n, &wb, &wn, &tofree) != 0)
+  {
+    fprintf(stderr, "docscan-disarm: cannot encrypt the backup of %s\n", path);
+    return -1;
+  }
+  int rc = -1;
+  HANDLE h = INVALID_HANDLE_VALUE;
+  char bak[DS_PATH_MAX];
+  wchar_t wbak[DS_PATH_MAX];
+  for (int i = 0; i < 100000; i++)
+  {
+    if (backup_dir != NULL && backup_dir[0] != '\0')
+    {
+      size_t l = strlen(backup_dir);
+      const char* sep = (backup_dir[l - 1] == '/' || backup_dir[l - 1] == '\\') ? "" : "\\";
+      snprintf(bak, sizeof(bak), "%s%s%s.%d.docscan-bak", backup_dir, sep, base_name(path), i);
+    }
+    else if (i == 0)
+      snprintf(bak, sizeof(bak), "%s.docscan-bak", path);
+    else
+      snprintf(bak, sizeof(bak), "%s.%d.docscan-bak", path, i);
+    if (!to_wide(bak, wbak, DS_PATH_MAX))
+      break;
+    h = create_checked(wbak);
+    if (h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_EXISTS)
+      break;
+  }
+  if (h != INVALID_HANDLE_VALUE)
+  {
+    if (write_all(h, (const unsigned char*) wb, wn) == 0 && FlushFileBuffers(h))
+      rc = 0;
+    else
+      delete_by_handle(h);  // неповна копія не лишається
+    CloseHandle(h);
+  }
+  if (rc != 0)
+    fprintf(stderr, "docscan-disarm: cannot write the backup of %s (error %lu)\n", path, GetLastError());
+  docscan_enc_free(tofree);
+  return rc;
+}
+
+int docscan_disarm_apply_ex(const char* path, const char* backup_dir, int kind, const unsigned char* cured,
+                            size_t cured_len, const char* plan_action, const docscan_file_id* expect,
+                            char* out_action, size_t out_action_sz)
+{
+  if (out_action && out_action_sz)
+    out_action[0] = 0;
+  if (kind == DOCSCAN_DISARM_NONE || kind == DOCSCAN_DISARM_FAILED)
+  {
+    append(out_action, out_action_sz, plan_action ? plan_action : "");
+    return kind == DOCSCAN_DISARM_FAILED ? -1 : 0;
+  }
+  const char* busy = kind == DOCSCAN_DISARM_DELETE ? "failed:delete" : "failed:replace";
+  wchar_t wp[DS_PATH_MAX];
+  if ((expect != NULL && expect->valid == -1) || !to_wide(path, wp, DS_PATH_MAX))
+  {
+    append(out_action, out_action_sz, "failed:path");
+    return -1;
+  }
+  // FILE_SHARE_READ лише: поки DocScan працює з файлом, ніхто інший його не змінить, не видалить і не
+  // перейменує; відкритий в іншій програмі на запис (Word) -> не відкриється -> busy (watcher повторить)
+  DWORD access = GENERIC_READ | DELETE | FILE_READ_ATTRIBUTES | (kind == DOCSCAN_DISARM_REPLACE ? GENERIC_WRITE : 0);
+  HANDLE h = CreateFileW(wp, access, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+  if (h == INVALID_HANDLE_VALUE)
+  {
+    DWORD e = GetLastError();
+    append(out_action, out_action_sz,
+           (e == ERROR_SHARING_VIOLATION || e == ERROR_LOCK_VIOLATION) ? busy : "failed:open");
+    return -1;
+  }
+  int rc = -1;
+  unsigned char* data = NULL;
+  BY_HANDLE_FILE_INFORMATION bi;
+  docscan_file_id now;
+  if (!handle_safe(h, wp, &bi))
+  {
+    append(out_action, out_action_sz, "failed:path");
+    goto done;
+  }
+  id_from(&bi, &now);
+  // той самий файл, що його розбирав виконавець, і не змінений відтоді: інакше новішу версію не чіпати
+  if (expect != NULL && expect->valid == 1 &&
+      (now.volume != expect->volume || now.index != expect->index || now.size != expect->size ||
+       now.mtime != expect->mtime))
+  {
+    append(out_action, out_action_sz, "failed:changed");
+    goto done;
+  }
+  if (now.size > (unsigned long long) ((size_t) -1) - 1 || (data = (unsigned char*) malloc((size_t) now.size + 1)) == NULL)
+  {
+    append(out_action, out_action_sz, "failed:backup");
+    goto done;
+  }
+  size_t got = 0;
+  while (got < (size_t) now.size)
+  {
+    size_t left = (size_t) now.size - got;
+    DWORD r = 0, chunk = left > (1u << 30) ? (1u << 30) : (DWORD) left;
+    if (!ReadFile(h, data + got, chunk, &r, NULL) || r == 0)
+      break;
+    got += r;
+  }
+  // Ніколи не змінювати і не видаляти файл, резервну копію якого не вдалося записати.
+  if (got != (size_t) now.size || backup_data(path, backup_dir, data, got) != 0)
+  {
+    append(out_action, out_action_sz, "failed:backup");
+    goto done;
+  }
+  if (kind == DOCSCAN_DISARM_DELETE)
+  {
+    if (delete_by_handle(h) != 0)
+    {
+      append(out_action, out_action_sz, "failed:delete");
+      goto done;
+    }
+  }
+  else
+  {
+    // заміна на місці через той самий дескриптор (права й власник файлу лишаються); не вдалося -- повернути
+    // оригінальні байти (копія в карантині є в будь-якому разі)
+    LARGE_INTEGER zero;
+    zero.QuadPart = 0;
+    if (!SetFilePointerEx(h, zero, NULL, FILE_BEGIN) || write_all(h, cured, cured_len) != 0 || !SetEndOfFile(h) ||
+        !FlushFileBuffers(h))
+    {
+      if (SetFilePointerEx(h, zero, NULL, FILE_BEGIN) && write_all(h, data, got) == 0)
+        SetEndOfFile(h);
+      append(out_action, out_action_sz, "failed:write");
+      goto done;
+    }
+  }
+  append(out_action, out_action_sz, plan_action);
+  rc = 0;
+done:
+  free(data);
+  CloseHandle(h);
+  return rc;
+}
+
+int docscan_disarm_apply(const char* path, const char* backup_dir, int kind, const unsigned char* cured,
+                         size_t cured_len, const char* plan_action, char* out_action, size_t out_action_sz)
+{
+  return docscan_disarm_apply_ex(path, backup_dir, kind, cured, cured_len, plan_action, NULL, out_action,
+                                 out_action_sz);
+}
+
+#else  // не Windows: служби SYSTEM немає (агент лише для Windows), тут -- для тестів і CLI
+
+int docscan_file_identity(const char* path, docscan_file_id* id)
+{
+  (void) path;
+  memset(id, 0, sizeof(*id));
+  return 0;
+}
+
+int docscan_disarm_apply_ex(const char* path, const char* backup_dir, int kind, const unsigned char* cured,
+                            size_t cured_len, const char* plan_action, const docscan_file_id* expect,
+                            char* out_action, size_t out_action_sz)
+{
+  (void) expect;
+  return docscan_disarm_apply(path, backup_dir, kind, cured, cured_len, plan_action, out_action, out_action_sz);
+}
+
 // Друга половина: виконує план kind над файлом path (UTF-8). Нічого не розбирає, лише файлові операції:
 // резервна копія -> видалення (DELETE) або заміна вмістом cured (REPLACE) через <path>.docscan-tmp.
 // out_action -- підсумок: дія плану або "failed:backup" / "failed:delete" / "failed:write" / "failed:replace".
@@ -917,6 +1194,8 @@ int docscan_disarm_apply(const char* path, const char* backup_dir, int kind, con
   append(out_action, out_action_sz, plan_action);
   return 0;
 }
+
+#endif  // _WIN32
 
 // Усе в одному процесі: прочитати файл, docscan_disarm_plan, docscan_disarm_apply. Резервні копії -- у
 // info->backup_dir. 0 -- успіх або нічого робити (info відсутній / модуль не запускався), -1 -- помилка.

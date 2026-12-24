@@ -1,9 +1,9 @@
 {{define "head"}}<!doctype html>
 <html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{.Title}} · DocScan</title>{{if .Refresh}}<meta http-equiv="refresh" content="{{.Refresh}}">{{end}}<link rel="stylesheet" href="/static/style.css"></head>
+<title>{{.Title}} · DocScan</title>{{if .Refresh}}<meta http-equiv="refresh" content="{{.Refresh}}">{{end}}{{template "icons"}}<link rel="stylesheet" href="/static/style.css"></head>
 <body class="ops">
 <aside class="side">
-  <a class="brand" href="/"><span class="hex">⬡</span> DOCSCAN<b>//WEB</b></a>
+  <a class="brand" href="/"><img class="bee mark" src="/static/bee-icon.png" alt="" width="28" height="28"> DOCSCAN<b>//WEB</b></a>
   <div class="ver">{{.Host}}</div>
   <nav class="menu">
     <div class="grp">огляд</div>

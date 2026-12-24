@@ -156,7 +156,7 @@ func (s *server) quarantineDelete(q *req) {
 	}
 	h, _ := bakSHA(p)
 	if err := os.Remove(p); err != nil {
-		s.back(q, "/quarantine", "не видалено: "+err.Error())
+		s.back(q, "/quarantine", "не видалено: "+s.userErr("видалення з карантину", err))
 		return
 	}
 	s.audit(q.r, q.user(), "quarantine-deleted", fmt.Sprintf("%s sha256=%s", filepath.Base(p), h))
@@ -211,7 +211,7 @@ func (s *server) quarantineRestore(q *req) {
 	}
 	time.Sleep(listsReload)
 	if err := putBack(p, dst, replace); err != nil {
-		s.back(q, "/quarantine", "не повернуто: "+err.Error())
+		s.back(q, "/quarantine", "не повернуто: "+s.userErr(dst, err))
 		return
 	}
 	s.audit(q.r, q.user(), "restored", fmt.Sprintf("%s -> %s%s", it.Name, dst, map[bool]string{true: " (replaced the disarmed copy)", false: ""}[replace]))

@@ -84,6 +84,38 @@ int docscan_disarm_apply(
     char* out_action,
     size_t out_action_sz);
 
+// Який саме файл бачив брокер перед розбором (Windows): том, номер файлу (file index), розмір, час зміни.
+// docscan_disarm_apply_ex змінює файл, лише якщо його дескриптор показує той самий файл у тому самому стані,
+// інакше "failed:changed". valid: 1 -- заповнено; 0 -- не перевіряти; -1 -- файл уже на старті небезпечний
+// (reparse point, кілька жорстких посилань, шлях веде деінде) -> "failed:path".
+typedef struct
+{
+  int valid;
+  unsigned long volume;
+  unsigned long long index;
+  unsigned long long size;
+  unsigned long long mtime;
+} docscan_file_id;
+
+// Windows: заповнює *id для path (UTF-8), відкривши файл без переходу за reparse point. 0 -- успіх (id->valid
+// = 1 або -1); -1 -- файл не відкрився (id->valid = 0). Поза Windows -- id->valid = 0.
+int docscan_file_identity(const char* path, docscan_file_id* id);
+
+// docscan_disarm_apply із перевіркою, що це той самий файл (expect, може бути NULL). На Windows усе робиться
+// через один дескриптор файлу, відкритий без переходу за reparse point (junction / symlink посередині шляху чи в
+// самому файлі -> "failed:path"): резервна копія читається з нього, видалення й заміна -- через нього ж, тож
+// служба SYSTEM не змінить файл поза текою, яку бачила.
+int docscan_disarm_apply_ex(
+    const char* path,
+    const char* backup_dir,
+    int kind,
+    const unsigned char* cured,
+    size_t cured_len,
+    const char* plan_action,
+    const docscan_file_id* expect,
+    char* out_action,
+    size_t out_action_sz);
+
 // Звільняє *cured, виданий docscan_disarm_plan.
 void docscan_disarm_free(unsigned char* p);
 

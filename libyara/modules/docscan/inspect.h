@@ -135,6 +135,9 @@ typedef struct
   int n_archive_entries;    // скільки заповнено
   int archive_truncated;    // записів більше, ніж DOCSCAN_MAX_ARCHIVE
   int archive_encrypted;    // кількість записів, захищених паролем
+  int archive_skipped;      // записи, НЕ перевірені через ліміти (глибина DOCSCAN_ARCHIVE_LEVELS, бюджет, розмір запису,
+                            // кількість документів, обсяг частин) — так шкідливе не сховати мовчки  (fact)
+  int archive_path_traversal;  // записи з іменем, що виходить за теку архіву: "..", абсолютний шлях, диск ("C:")  (fact)
   int zip_unreadable;       // ZIP ("PK"), який не вдалося відкрити: вміст не перевірено  (fact)
   uint64_t archive_work;    // RAR / 7z: обсяг розпакування досі (внутрішнє, див. DOCSCAN_ARCHIVE_WORK)
   char archive_docs[DOCSCAN_MAX_ARCHIVE_DOCS][256];  // документи всередині, які перевірено

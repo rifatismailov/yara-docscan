@@ -16,7 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"docscan/services/pkg/dsenc"
 	"docscan/services/pkg/orglists"
+	"docscan/services/pkg/safefs"
 )
 
 const listsTitle = "Винятки"
@@ -75,21 +77,41 @@ func (s *server) addLocal(q *req, e orglists.Entry) error {
 // putBack — копія з карантину src на місце dst (replace — замінити файл, що вже там є: знешкоджену копію
 // документа), після чого копія з карантину зникає.
 func putBack(src, dst string, replace bool) error {
+	b, err := dsenc.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	// dst is in a folder the user owns: written by one checked handle (pkg/safefs) — a junction on the way does
+	// not make the service (SYSTEM) write the file somewhere else
 	if replace {
-		tmp := dst + ".docscan-restore"
-		os.Remove(tmp)
-		if err := copyFile(src, tmp); err != nil {
+		f, err := safefs.Open(dst, true)
+		if errors.Is(err, safefs.ErrBusy) {
+			return fmt.Errorf("файл відкритий в іншій програмі")
+		}
+		if err != nil {
 			return err
 		}
-		if err := os.Rename(tmp, dst); err != nil { // Windows: замінює (MoveFileEx REPLACE_EXISTING)
-			os.Remove(tmp)
-			return fmt.Errorf("файл відкритий? %v", err)
+		err = f.Replace(b)
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return err
 		}
 	} else {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}
-		if err := copyFile(src, dst); err != nil {
+		f, err := safefs.CreateNew(dst)
+		if err != nil {
+			return err
+		}
+		if err := f.Write(b); err != nil {
+			f.Delete()
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
 			return err
 		}
 	}
@@ -148,34 +170,30 @@ func (s *server) exceptionAdd(q *req) {
 		s.back(q, "/exceptions", "")
 		return
 	}
-	f := q.r.FormValue
 	// виняток — лише за sha256: змінений файл (нова версія) знову перевірятиметься; шлях — лише в коментарі
-	comment := strings.TrimSpace(f("comment"))
-	if p := strings.TrimSpace(f("path")); p != "" && !strings.Contains(comment, p) {
-		comment += " (" + p + ")"
+	in, err := parseExceptionAdd(q.r)
+	comment := in.Comment
+	if in.Path != "" && !strings.Contains(comment, in.Path) {
+		comment += " (" + in.Path + ")"
 	}
-	e := orglists.Entry{SHA256: strings.ToLower(strings.TrimSpace(f("sha"))), Comment: comment,
-		Added: time.Now().Format("2006-01-02"), By: q.user()}
-	err := error(nil)
-	if e.SHA256 == "" {
-		err = errors.New("не збережено: потрібен sha256 файлу — виняток лише за вмістом (Get-FileHash <файл>)")
-	} else {
+	e := orglists.Entry{SHA256: in.SHA256, Comment: comment, Added: time.Now().Format("2006-01-02"), By: q.user()}
+	if err == nil {
 		err = s.addLocal(q, e)
 	}
 	if err != nil {
 		d := s.exData()
-		d.Path, d.SHA, d.Comment, d.F, d.O = f("path"), f("sha"), f("comment"), f("f"), f("o")
-		d.Quarantined = f("restore") == "on"
+		d.Path, d.SHA, d.Comment, d.F, d.O = in.Path, in.SHA256, in.Comment, in.F, in.O
+		d.Quarantined = in.Restore
 		s.renderErr(q, "exceptions", listsTitle, d, err)
 		return
 	}
 	msg := "додано у винятки: файл не перевірятиметься (watcher застосує за кілька секунд)"
-	if f("restore") == "on" && f("f") != "" {
+	if in.Restore && in.F != "" {
 		time.Sleep(listsReload)
-		where, err := s.restore(f("f"), f("o"))
+		where, err := s.restore(in.F, in.O)
 		if err != nil {
 			s.audit(q.r, q.user(), "restore-failed", err.Error())
-			s.back(q, "/exceptions", msg+"; файл НЕ повернуто: "+err.Error())
+			s.back(q, "/exceptions", msg+"; файл НЕ повернуто: "+s.userErr("повернення", err))
 			return
 		}
 		s.audit(q.r, q.user(), "restored", where)
