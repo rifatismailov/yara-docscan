@@ -153,7 +153,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if ss == nil {
 		if r.Method == http.MethodPost {
-			http.Error(w, "сесію завершено — увійдіть знову", http.StatusUnauthorized)
+			s.errorPage(w, http.StatusUnauthorized, "сесію завершено — увійдіть знову", "/login")
 			return
 		}
 		http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
@@ -162,17 +162,22 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// сесія — лише з того самого облікового запису Windows (cookie, взяту з іншого сеансу, не приймаємо)
 	if owner, _ := s.ownerOf(r); !strings.EqualFold(owner, ss.account) {
 		s.audit(r, ss.account, "session-refused", "the session of "+ss.account+" used from the Windows session of "+orNone(owner))
-		http.Error(w, "ця сесія належить іншому обліковому запису Windows — увійдіть знову", http.StatusForbidden)
+		s.errorPage(w, http.StatusForbidden, "ця сесія належить іншому обліковому запису Windows — увійдіть знову", "/login")
 		return
 	}
 	if r.Method == http.MethodPost {
 		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			s.errorPage(w, http.StatusBadRequest, "форму не прочитано (завелика чи пошкоджена)", "/")
 			return
 		}
-		if subtle.ConstantTimeCompare([]byte(r.FormValue("csrf")), []byte(ss.csrf)) != 1 {
-			http.Error(w, "форма застаріла — оновіть сторінку", http.StatusForbidden)
+		if subtle.ConstantTimeCompare([]byte(r.PostFormValue("csrf")), []byte(ss.csrf)) != 1 {
+			s.errorPage(w, http.StatusForbidden, "форма застаріла — оновіть сторінку", "/")
+			return
+		}
+		// лише поля цієї дії (forms.go): невідоме поле чи параметр в адресі — до хендлера не доходить
+		if err := checkFields(r); err != nil {
+			s.errorPage(w, http.StatusBadRequest, "форму не прийнято: "+err.Error(), "/")
 			return
 		}
 		s.mu.Lock()
@@ -180,7 +185,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h := routes[r.URL.Path]
 	if h == nil {
-		http.NotFound(w, r)
+		s.errorPage(w, http.StatusNotFound, "такої сторінки немає", "/")
 		return
 	}
 	q := &req{w: w, r: r, tok: tok, ss: ss}
@@ -266,4 +271,19 @@ func mb(b int64) string {
 		return fmt.Sprintf("%.0f КБ", float64(b)/1024)
 	}
 	return fmt.Sprintf("%.1f МБ", float64(b)/(1<<20))
+}
+
+// errorPage — сторінка помилки (400 / 401 / 403 / 404) в оформленні вебу; msg — лише наші тексти, без помилок системи.
+func (s *server) errorPage(w http.ResponseWriter, code int, msg, back string) {
+	titles := map[int]string{http.StatusBadRequest: "Запит не прийнято", http.StatusUnauthorized: "Потрібен вхід",
+		http.StatusForbidden: "Заборонено", http.StatusNotFound: "Не знайдено"}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(code)
+	d := struct {
+		Code             int
+		Title, Msg, Back string
+	}{code, titles[code], msg, back}
+	if err := s.tpl.ExecuteTemplate(w, "error", d); err != nil {
+		fmt.Fprintf(w, "%d %s", code, msg)
+	}
 }

@@ -1410,6 +1410,13 @@ docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\Do
   Windows, з якого відкрито веб (`windows_user`).
 - Позначка `<файл>.websha` поруч із файлами, які пише веб: так watcher відрізняє зміну через веб від правки в обхід
   нього.
+- **Лише поля цієї форми** (`forms.go`): кожна дія POST приймає свій перелік полів (плюс `csrf`, `confirm_pw`);
+  невідоме поле чи параметр в адресі — 400, до дії запит не доходить. Значення перевіряються: sha256 — 64
+  шістнадцяткові цифри, перелічувані (режим, дія скану, вид скану) — лише відомі, шляхи — без керівних символів і
+  шляхів пристроїв (`\\?\`, `\\.\`), не більше 256 позначених, коментар винятку — до 300 символів.
+- Помилки системи (`Access is denied`, шляхи служби) на сторінці — узагальнено («немає доступу», «файл відкритий в
+  іншій програмі»); подробиці — у журналі вебу.
+- Повернення з карантину пише файл у теку користувача через перевірений дескриптор ([safefs](#safefs)).
 
 ---
 
@@ -1524,6 +1531,39 @@ docscan-web.exe -DataDir C:\ProgramData\DocScan -InstallDir "C:\Program Files\Do
 ---
 
 <a id="wazuh"></a>
+
+<a id="safefs"></a>
+
+### Файли користувачів від імені SYSTEM (`pkg/safefs`, `disarm.c`)
+
+Служби DocScan працюють як SYSTEM, а файли, які вони лікують, видаляють і повертають, лежать у теках, що належать
+користувачам. Шлях розбирається заново при кожному виклику, тож користувач без прав адміністратора міг би між
+перевіркою і зміною замінити теку шляху на **junction** (на `\RPC Control` + symlink менеджера об'єктів) — і SYSTEM
+видалив би або записав би системний файл (відомий шлях до підвищення прав). Тому всі такі операції — **через один
+дескриптор**:
+
+1. файл відкривається один раз з `FILE_FLAG_OPEN_REPARSE_POINT` (за посиланням не переходить), спільний доступ —
+   лише читання (поки DocScan працює з файлом, його ніхто не змінить, не видалить і не перейменує);
+2. перевірка на дескрипторі: звичайний файл (не reparse point, не тека), **одне** посилання (жорстке посилання на
+   системний файл — відмова), **кінцевий шлях дескриптора** (`GetFinalPathNameByHandle`) збігається зі шляхом з імен
+   (`GetFullPathName` + `GetLongPathName`, без розкриття junction) — junction будь-де на шляху дає інший кінцевий шлях;
+3. далі все через цей дескриптор: читання копії, видалення (`FileDispositionInfo`), заміна вмісту на місці; новий
+   файл — `CREATE_NEW` + та сама перевірка (опинився деінде — одразу видаляється).
+
+| Хто | Що | Відмова |
+|---|---|---|
+| `yara64` брокер / в процесі (`disarm.c`) | лікування, карантин документа | `failed:path`, `failed:changed` |
+| watcher `quarantine` (`scan.go`) | карантин загального файлу | `failed:quarantine` (+ помилка `unsafe path`) |
+| watcher скан на вимогу з видаленням (`scanjob.go`) | видалення HIGH | `failed:delete` |
+| веб «Карантин» → повернути (`lists.go: putBack`) | запис оригіналу на місце | «на місці файлу посилання або junction — нічого не змінено» |
+
+Виявлення через посилання не зникає: файл за ним сканується (воркер читає його з обмеженим токеном), запис іде у
+Wazuh; не виконується лише зміна. Мережевий диск (`Z:\` → `\\server\share`) і `subst` дають інший кінцевий шлях —
+лікування там теж відмовляє (`failed:path`). Перевірка на Windows — крок `confine` прогону тестів
+(`ci/check_links.ps1`: junction, жорстке посилання, symlink — у пісочниці yara64 і в процесі; захищений файл має
+лишитися байт у байт) і `pkg/safefs` `TestJunctionRefused`.
+
+---
 
 ## Wazuh
 
@@ -2004,7 +2044,7 @@ UTF-8 (`put_utf8`, `cpy_utf16` у lnk.c; `WideCharToMultiByte` у yara.c), що�
  12. воркер: do_disarm → docscan_disarm_plan (у пам'яті) → запис 'D'; --docscan-extract → запис 'X'; --docscan-objects → 'O';
        critical_process → запис 'C'; JSON — у stdout
  12a. брокер: pump-потоки передають stdout/stderr вотчеру; apply_records: 'X' → файл, 'O' → файл, 'C' → черга,
-       'D' → перевірка, що файл не змінився (file_stamp) → docscan_disarm_apply → рядок docscan-disarm:
+       'D' → docscan_disarm_apply_ex (той самий файл? через дескриптор, #safefs) → рядок docscan-disarm:
 ```
 
 Воркер, що впав, не призводить до повторного розбору в брокері: `docscan_broker_run` повертає 1 («воркер
@@ -2087,7 +2127,12 @@ ZIP-архів (`is_archive`, `archive_entries[]`, `archive_docs[]`, `zip_unread
 спершу документи, відібрані `archive_doc_name`, — `archive_document`: ті самі інспектори з `archive_depth = 1` →
 `archive_docs[]`; потім решта — `archive_other`: звичайний ZIP усередині відкривається рекурсивно (до
 `DOCSCAN_ARCHIVE_LEVELS` = 3 рівнів, бюджет спільний), інше → частина `archive:<шлях>`; ліміти
-`DOCSCAN_MAX_ARCHIVE_DOCS` / `DOCSCAN_ARCHIVE_BUDGET`). **Образ ISO 9660** (`.iso`, часто `.img`; тип за `CD001` на
+`DOCSCAN_MAX_ARCHIVE_DOCS` / `DOCSCAN_ARCHIVE_BUDGET`). **Що не перевірено через ліміти — видно:** `archive_skipped`
+рахує записи, які не розібрано (архів глибше 3 рівнів, бюджет, запис > 64 МБ, понад 32 документи, обсяг частин,
+нерозпаковуваний запис) — так шкідливе не сховати мовчки глибше ліміту. `archive_path_traversal` рахує імена, що
+виходять за теку архіву (`..`, абсолютний шлях, диск `C:`; zip slip для розпаковувачів, що довіряють іменам). На диск
+модуль нічого не розпаковує — усе в пам'яті. Правила політики для цих фактів — у шаблоні Hive (`docscan-policy.yar`).
+**Образ ISO 9660** (`.iso`, часто `.img`; тип за `CD001` на
 0x8001) — `docscan_inspect_iso`: дескриптор тому (Joliet з UTF-16-іменами, якщо є), обхід каталогів (до 1024 каталогів
 і 4096 файлів, без повторних заходів), файли — як записи архіву (`archive_list` / `archive_document` /
 `archive_other`); `is_iso = 1`, `is_archive = 1`, `ftype` `iso`, лікування — карантин образу. **RAR (1.5–4.x, 5) і 7z**
@@ -2271,7 +2316,7 @@ CFB — «FAT-файлова система» всередині файлу: с�
 |---|---|
 | `docscan_disarm(path, info, out_action, sz)` | = `read_file` → `docscan_disarm_plan` → `docscan_disarm_apply`. Так працюють Мак/Linux, тека й `--docscan-no-sandbox`. |
 | `docscan_disarm_plan(data, len, info, &cured, &cured_len, action, sz)` | **Лише пам'ять, жодного файлу.** Немає дії → `detect-only` (`NONE`). `.doc/.xls`, RTF з вбудованим об'єктом або DDE-полем, ZIP, PDF з `quarantine`, LNK з `lnk_bad` → `DELETE` (карантин / видалення). RTF → `cure_rtf_mem`, OOXML → `cure_ooxml_mem` → `REPLACE` + вилікувані байти. Помилка → `FAILED` (`failed:unreadable-part`). |
-| `docscan_disarm_apply(path, backup_dir, kind, cured, cured_len, plan_action, out, sz)` | **Лише файли, нічого не розбирає.** Спершу **бекап** (не вдався → `failed:backup`, файл не чіпається); `DELETE` → видалення; `REPLACE` → `<file>.docscan-tmp` і підміна оригіналу (`failed:write` / `failed:replace` — файл відкритий в іншій програмі, вотчер повторить). |
+| `docscan_disarm_apply(path, backup_dir, kind, cured, cured_len, plan_action, out, sz)` / `docscan_disarm_apply_ex(…, expect, …)` | **Лише файли, нічого не розбирає.** На Windows — **через один дескриптор** (`FILE_FLAG_OPEN_REPARSE_POINT`, спільний доступ лише на читання): звичайний файл, одне посилання, кінцевий шлях дескриптора = шлях (інакше `failed:path`); `expect` — той самий файл, що бачив брокер (інакше `failed:changed`). Спершу **бекап** вмісту, прочитаного з дескриптора (не вдався → `failed:backup`, файл не чіпається; новий файл копії — `CREATE_NEW`, ніколи не перезаписує); `DELETE` → видалення через дескриптор (`FileDispositionInfo`); `REPLACE` → вміст переписується на місці через той самий дескриптор (власник і права файлу лишаються; не вдалося → повертаються оригінальні байти, `failed:write`). Файл не відкрився (немає, «лише читання», немає доступу) → `failed:open`. Файл відкритий в іншій програмі на запис → `failed:replace` / `failed:delete`, вотчер повторить (і нова копія в карантині при цьому не створюється). Поза Windows — за шляхом, як раніше (`<file>.docscan-tmp`). |
 | `docscan_disarm_free(p)` | Звільнити вилікований буфер (виділений у libyara — звільняти там само). |
 | `cure_ooxml_mem(data, len, info, &out, …)` | Перепаковує ZIP у пам'яті без макросу / вкладень / шкідливих зв'язків, правка DDE. Коди: `removed:…`, `stripped:dde`; частина не читається / > 64 МБ → лікування скасовано. |
 | `cure_rtf_mem(data, len, &out, …)` | `\objupdate` → `\objupdatX` (та сама довжина) → `stripped:objupdate`. |
@@ -2336,13 +2381,13 @@ CFB — «FAT-файлова система» всередині файлу: с�
 
 | Функція | Хто | Що робить |
 |---|---|---|
-| `docscan_broker_run(cfg, &exit_code)` | брокер | Усе: запам'ятати розмір і час файлу (`file_stamp`), токени (`make_tokens`), канали stdout / stderr / результатів (`make_pipe`), `STARTUPINFOEX` з рівно 4 дескрипторами, `CreateProcessAsUserW` призупиненим → `limited_job` → `single_loader_thread` → `SetThreadToken` → `ResumeThread`; потім `docscan_confine()` для себе, чекання з тайм-аутом (`--timeout` + 30 с, ≤ 630 с), `apply_records`. 1 — воркер стартував. |
+| `docscan_broker_run(cfg, &exit_code)` | брокер | Усе: запам'ятати, який файл розбирається (`docscan_file_identity`), токени (`make_tokens`), канали stdout / stderr / результатів (`make_pipe`), `STARTUPINFOEX` з рівно 4 дескрипторами, `CreateProcessAsUserW` призупиненим → `limited_job` → `single_loader_thread` → `SetThreadToken` → `ResumeThread`; потім `docscan_confine()` для себе, чекання з тайм-аутом (`--timeout` + 30 с, ≤ 630 с), `apply_records`. 1 — воркер стартував. |
 | `make_tokens(&lockdown, &initial)` → `make_tokens_ex(…)` | брокер | Lockdown-токен: `CreateRestrictedToken`, обмежувальні SID Users / Everyone / Authenticated Users / RESTRICTED, привілеї лише `SeChangeNotify` + `SeImpersonate`. Початковий (для імперсонації до lockdown): обмежувальні SID — користувач + увімкнені групи + RESTRICTED, рівень імперсонації — impersonation. `DS_TOKEN_NULL` — варіант з NULL SID (повний lockdown, не стартує). |
 | `single_loader_thread(proc)` | брокер | `PEB → ProcessParameters → LoaderThreads = 1` у призупиненому воркері (x64): DLL вантажить лише головний потік, який імперсонує. |
 | `limited_job()` | обидва | Job object: 1 активний процес, UI-обмеження, `KILL_ON_JOB_CLOSE`. |
 | `drop_privileges()`, `docscan_confine()`, `docscan_confine_report()` | обидва | Видалити всі привілеї токена; job для себе; звіт для `--docscan-confine-check`. |
 | `pump(p)` | брокер | Потік, що копіює stdout / stderr воркера у свої (JSON іде вотчеру як і раніше). |
-| `apply_records(cfg, buf, len, …)` | брокер | Розбирає записи `[тег][довжина LE32][дані]`: `X` → файл `--docscan-extract`; `O` → файл `--docscan-objects`; `C` → рядок повідомлення в stdout + рядок у `--critical-out`; `D` → `file_stamp` (змінився → `failed:changed`) → `docscan_disarm_apply` → `docscan-disarm: <шлях> -> <дія>`. |
+| `apply_records(cfg, buf, len, …)` | брокер | Розбирає записи `[тег][довжина LE32][дані]`: `X` → файл `--docscan-extract`; `O` → файл `--docscan-objects`; `C` → рядок повідомлення в stdout + рядок у `--critical-out`; `D` → не було ідентичності на старті → `failed:changed`, інакше `docscan_disarm_apply_ex` (інший / змінений файл → `failed:changed`, посилання → `failed:path`) → `docscan-disarm: <шлях> -> <дія>`. |
 | `docscan_worker_init(arg)` / `docscan_worker_active()` | воркер | Дескриптор каналу результатів з `--docscan-worker=`; чи цей процес — воркер. |
 | `docscan_worker_lockdown(target)` | воркер | Поки головний потік імперсонує: відкрити й відобразити файл; прибрати `SeImpersonate`; `lower_integrity` (untrusted); `RevertToSelf` і перевірка, що імперсонації немає. |
 | `docscan_worker_data(&size, &open_failed)` / `docscan_worker_times(&c, &m)` | воркер | Відображений файл і його дати (для третього проходу). |
@@ -2389,7 +2434,7 @@ watcher ── yara64 --docscan-json [--docscan-disarm ...] файл         ←
 | **Розігрів** | до lockdown воркер один раз проганяє правило з `hash.md5/sha1/sha256/crc32`: OpenSSL ініціалізується ліниво (провайдери, конфігурація) — після lockdown це могло б тихо не вдатися |
 | **`user32` / `crypt32` / `ws2_32`** | потрібні лише функціям OpenSSL, яких скан не торкається (вікно фатальної помилки, сховище сертифікатів Windows, сокети); у `yara.vcxproj` — `/DELAYLOAD`, щоб вони не вантажились на старті: `user32` на старті вимагає доступу до window station, і lockdown-процес падає з `0xC0000142`. Крок CI `confine` у разі збою показує (dumpbin), які DLL вантажаться на старті і хто тягне `user32`/`gdi32` |
 | **Брокер** | після старту воркера сам застосовує `docscan_confine()` (job object з 1 процесом, привілеї видалено); чекає воркер (тайм-аут `--timeout` + 30 с, не більше 630 с — потім `TerminateJobObject`) |
-| **Захист від підміни файлу** | брокер запам'ятовує розмір і час зміни файлу до старту воркера; якщо до лікування файл змінився — нічого не чіпає, дія `failed:changed` (watcher повторить) |
+| **Захист від підміни файлу** | брокер до старту воркера запам'ятовує, **який саме** файл буде розібрано (`docscan_file_identity`: том, номер файлу, розмір, час зміни — з дескриптора, відкритого без переходу за reparse point). Лікування (`docscan_disarm_apply_ex`) відкриває файл **один раз** і далі все робить через цей дескриптор (див. [Файли користувачів від імені SYSTEM](#safefs)): інший файл або змінений → `failed:changed`; junction / symlink / жорстке посилання → `failed:path` |
 | **Збій воркера** | код NTSTATUS передається як є (`error: docscan worker crashed (0x…)`), JSON немає → watcher пише `ERROR`, як і раніше при падінні. Файл, який «вбив» воркер, **ніколи не сканується повторно в процесі брокера** (лише якщо воркер узагалі не стартував) |
 | **Коли пісочниці немає** | тека чи список файлів, `--docscan-no-sandbox`, воркер не стартував (`docscan-sandbox: the worker could not be started … - scanning in-process` у stderr) → розбір у цьому ж процесі з `docscan_confine()`. `--docscan-confine-check` у цьому разі — `NOT CONFINED` (CI червоний) |
 
@@ -2453,6 +2498,8 @@ corpus, malware, fuzz, smoke; результат — `C:\ci\out\summary.txt`. Ш
 |---|---|
 | `ci/cirun/` (Go) | `main.go` — коміт з перевіркою для публічного репозиторію (`gitops/git.go`, винятки — `skipChecks`) і push; `release` — умова релізу (`gate.go`: зелений прогін у пісочниці) і реліз (`deploy/release.go`, `manifest.go`, `version.go`); `rules` — `rulesrc/` (реліз yara-docscan-rules, перевірка підпису, розкладання в `docscan-project/rules`); налаштування — `config/` (`config.yaml`, секрети через `Resolver`). |
 | `ci/cirun/rules_release.go`, `deploy/rules.go`, `deploy/critical.go` | Один інструмент для правил: `cirun rules-release --dir <yara-docscan-rules> [--critical <docscan-critical>] [--dry-run]` (задачі VS Code «Rules: check» — з `--dry-run`, «Rules: release») — компіляція основних правил (yarac), критичні (`CriticalFiles`: імена `critical/*.yar`; `CheckCritical`: компіляція разом через `yara --critical-rules`, прогін `tests/match` і `tests/no-match` одним `yara -r`, шляхи — з черги), пакет `DocScan-rules.zip` з `critical/` (`PrepareRules`), підпис, реліз (`Publish`). Updater ставить пакет як завжди; `compileRules` перевіряє ще й `critical\` (`compileCritical`, yara64). |
+| `services/pkg/safefs` | Файли користувачів від імені SYSTEM через один перевірений дескриптор (без junction / symlink / жорстких посилань): `Open`, `CreateNew`, `ReadAll`, `Delete`, `Replace` — карантин і видалення watcher-а, повернення з карантину у вебі ([safefs](#safefs)). |
+| `services/cmd/web/forms.go` | Поля кожної форми POST (`formFields`, перевіряє `server.go`), типізовані запити з перевіркою (`parseExceptionAdd`, `parseScanStart`, `checkPath`), узагальнені помилки для сторінки (`userErr`). |
 | `services/pkg/orglists`, `services/cmd/updater/lists.go`, `listsign.go`, `listscli.go` | Списки організації: формат, `Decide`; DocScanUpdater — `lists.url` / `lists.public_keys` (підпис ключем організації, `serial` новіший, бекап `.prev`, запис `component: lists`); `docscan-updater -CheckList / -NewListKey / -SignList`. Тести — `go test ./...`, у пісочниці — `install_smoke.ps1`. |
 | `ci/install_smoke.ps1` | Етап smoke: пакет цього коміту ставиться як на ПК (`install.ps1`, служба `DocScanWatcher`), кілька зразків у тестову теку — у вотчера мають бути записи з очікуваним вердиктом; потім `uninstall.ps1 -Purge`. |
 | `ci/combat_setup.ps1`, `combat_feed.ps1`, `combat_cleanup.ps1`, `ci/check_watcher.py` | Бойовий тест на окремому стенді (зараз стендів немає; у пісочниці не йде): встановлення пакета, подача тестових файлів у теку партіями від SYSTEM, прибирання всього, що приніс тест; `check_watcher.py` звіряє записи `docscan-results.json` з очікуваним (`expected-verdicts.tsv`, `malware/expected.txt`). |

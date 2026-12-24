@@ -42,13 +42,20 @@ func TestExceptionAndRestore(t *testing.T) {
 		t.Fatal("exception form not prefilled from the record")
 	}
 	// an exception without sha256 (by path only) is refused: nothing written
-	if w := do("POST", "/exceptions/add", url.Values{"kind": {"white"}, "path": {`Desktop\OurApp.exe`}, "comment": {"x"}}); !strings.Contains(w.Body.String(), "не збережено") {
+	if w := do("POST", "/exceptions/add", url.Values{"path": {`Desktop\OurApp.exe`}, "comment": {"x"}}); !strings.Contains(w.Body.String(), "не збережено") {
 		t.Fatalf("bad entry: %s", w.Body.String())
+	}
+	// not 64 hex digits; a field of the old form (kind): refused, nothing written
+	if w := do("POST", "/exceptions/add", url.Values{"sha": {"1234"}}); !strings.Contains(w.Body.String(), "64 шістнадцяткові") {
+		t.Fatalf("bad sha256: %s", w.Body.String())
+	}
+	if w := do("POST", "/exceptions/add", url.Values{"kind": {"white"}, "sha": {sha}}); w.Code != http.StatusBadRequest {
+		t.Fatalf("old field: %d", w.Code)
 	}
 	if fileExists(p.listFile(true)) {
 		t.Fatal("a refused entry was written")
 	}
-	w := do("POST", "/exceptions/add", url.Values{"kind": {"white"}, "path": {app}, "sha": {sha}, "scope": {"exact"},
+	w := do("POST", "/exceptions/add", url.Values{"path": {app}, "sha": {sha},
 		"comment": {"own program"}, "restore": {"on"}, "f": {m[1]}, "o": {m[2]}})
 	if w.Code != http.StatusSeeOther || !strings.Contains(w.Header().Get("Location"), url.QueryEscape("повернуто")) {
 		t.Fatalf("add + restore: %d %s", w.Code, w.Header().Get("Location"))
@@ -70,7 +77,7 @@ func TestExceptionAndRestore(t *testing.T) {
 		t.Fatal("restore over an existing file")
 	}
 	// remove the entry
-	if w := do("POST", "/exceptions/remove", url.Values{"kind": {"white"}, "i": {"0"}}); w.Code != http.StatusSeeOther {
+	if w := do("POST", "/exceptions/remove", url.Values{"i": {"0"}}); w.Code != http.StatusSeeOther {
 		t.Fatalf("remove: %d", w.Code)
 	}
 	l, _ = readList(p.listFile(true))

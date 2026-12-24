@@ -55,6 +55,8 @@ import (
 	"time"
 
 	"docscan/services/pkg/drives"
+
+	"docscan/services/pkg/safefs"
 )
 
 const (
@@ -550,7 +552,7 @@ func (co *coordinator) scanResult(res result) bool {
 	rec := res.rec
 	write := rec != nil && (rec.Verdict == "HIGH" || rec.Verdict == "MEDIUM")
 	if res.j.del && rec != nil && rec.Verdict == "HIGH" && (r == nil || !r.stop.Load()) {
-		if err := os.Remove(res.j.path); err != nil && !os.IsNotExist(err) {
+		if err := safeDelete(res.j.path); err != nil && !os.IsNotExist(err) {
 			rec.Disarm = "failed:delete"
 			rec.Errors = append(rec.Errors, "delete failed: "+err.Error())
 		} else {
@@ -792,4 +794,18 @@ func appendScanHistory(dir string, r scanRun) {
 	if os.WriteFile(f+".tmp", b, 0o644) == nil {
 		os.Rename(f+".tmp", f)
 	}
+}
+
+// safeDelete — deletes path by one checked handle (pkg/safefs): a junction or link put in its place does not make
+// the service (SYSTEM) delete another file.
+func safeDelete(path string) error {
+	f, err := safefs.Open(path, false)
+	if err != nil {
+		return err
+	}
+	err = f.Delete()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }

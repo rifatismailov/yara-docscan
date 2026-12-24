@@ -102,7 +102,12 @@ func (s *server) mode(q *req) {
 		s.render(q, "mode", "Режим", d)
 		return
 	}
-	detect := q.r.FormValue("mode") == "detect"
+	m := q.r.PostFormValue("mode")
+	if m != "detect" && m != "full" {
+		s.back(q, "/mode", "невідомий режим")
+		return
+	}
+	detect := m == "detect"
 	if detect == d.DetectOnly && set.DetectOnly != nil {
 		s.back(q, "/mode", "режим не змінився")
 		return

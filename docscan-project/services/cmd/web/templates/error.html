@@ -1,0 +1,15 @@
+{{define "error"}}<!doctype html>
+<html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Code}} · DocScan</title>{{template "icons"}}<link rel="stylesheet" href="/static/style.css"></head>
+<body class="ops loginpage"><main class="login errpage">
+<img class="bee big" src="/static/bee.png" alt="" width="560" height="338">
+<div class="errcode">{{.Code}}</div>
+<div class="brand big"><span class="hex">⬡</span> DOCSCAN<b>//WEB</b></div>
+<section class="card">
+<h2>{{.Title}}</h2>
+<p class="error">{{.Msg}}</p>
+<p><a href="{{.Back}}">‹ {{if eq .Back "/login"}}увійти знову{{else}}повернутися{{end}}</a></p>
+</section>
+</main></body></html>{{end}}
+
+{{define "icons"}}<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon.png"><link rel="apple-touch-icon" href="/static/bee-icon.png">{{end}}

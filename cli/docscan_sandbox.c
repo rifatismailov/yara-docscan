@@ -811,14 +811,9 @@ static FILE* wfopen_utf8(const char* path, const wchar_t* mode)
   return _wfopen(w, mode);
 }
 
-static int file_stamp(const wchar_t* path, WIN32_FILE_ATTRIBUTE_DATA* fa)
-{
-  return GetFileAttributesExW(path, GetFileExInfoStandard, fa) != 0;
-}
-
 // carry out the worker's records (all of them complete and in order)
 static void apply_records(const docscan_broker_cfg* cfg, const char* buf, size_t len,
-                          const WIN32_FILE_ATTRIBUTE_DATA* before)
+                          const docscan_file_id* before)
 {
   size_t off = 0;
   while (off + 5 <= len)
@@ -890,16 +885,14 @@ static void apply_records(const docscan_broker_cfg* cfg, const char* buf, size_t
       const unsigned char* cured = (const unsigned char*) (p + 1 + al + 1);
       size_t cl = n - 1 - al - 1;
       char action[256] = "";
-      WIN32_FILE_ATTRIBUTE_DATA now;
-      // the worker saw the file as it was when it started: never replace or delete a newer version
-      if ((kind == DOCSCAN_DISARM_DELETE || kind == DOCSCAN_DISARM_REPLACE) &&
-          (!file_stamp(cfg->target, &now) || now.nFileSizeLow != before->nFileSizeLow ||
-           now.nFileSizeHigh != before->nFileSizeHigh ||
-           CompareFileTime(&now.ftLastWriteTime, &before->ftLastWriteTime) != 0))
+      // the worker saw the file as it was when it started: never replace or delete another file or a newer
+      // version (docscan_disarm_apply_ex compares the identity on its own handle; no stamp at the start ->
+      // the file was not there)
+      if ((kind == DOCSCAN_DISARM_DELETE || kind == DOCSCAN_DISARM_REPLACE) && before->valid == 0)
         snprintf(action, sizeof(action), "failed:changed");
       else
-        docscan_disarm_apply(cfg->target_utf8, cfg->backup_utf8[0] ? cfg->backup_utf8 : NULL, kind, cured, cl,
-                             plan, action, sizeof(action));
+        docscan_disarm_apply_ex(cfg->target_utf8, cfg->backup_utf8[0] ? cfg->backup_utf8 : NULL, kind, cured, cl,
+                                plan, before, action, sizeof(action));
       printf("docscan-disarm: %s -> %s\n", cfg->target_utf8, action[0] ? action : "none");
       fflush(stdout);
     }
@@ -924,10 +917,12 @@ int docscan_broker_run(const docscan_broker_cfg* cfg, int* exit_code)
   LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
   wchar_t* cmd = NULL;
   int rc = EXIT_FAILURE, started = 0;
-  WIN32_FILE_ATTRIBUTE_DATA before;
+  // which file the worker is going to see (volume, file index, size, time), taken without following a reparse
+  // point; valid = -1: already unsafe (junction / symlink / hard link) -> nothing will be changed
+  docscan_file_id before;
   memset(&before, 0, sizeof(before));
-  if (cfg->target != NULL)
-    file_stamp(cfg->target, &before);
+  if (cfg->target_utf8 != NULL)
+    docscan_file_identity(cfg->target_utf8, &before);
 
   enable_privilege(L"SeIncreaseQuotaPrivilege");
   enable_privilege(L"SeAssignPrimaryTokenPrivilege");

@@ -233,3 +233,13 @@ main.login .ver { text-align: center; margin: 6px 0 18px; }
   .grid { grid-template-columns: 1fr; }
   .row.nowrap { flex-wrap: wrap; }
 }
+
+/* ---------------------------------------------------------------- бджола (логотип, сторінка помилки) */
+/* малюнок чорним на білому: на темному тлі — інверсія в бурштиновий, біле тло зникає (screen) */
+.bee { filter: invert(1) sepia(1) saturate(2.2) hue-rotate(-8deg) brightness(.95); mix-blend-mode: screen; }
+.bee.big { display: block; width: 100%; max-width: 360px; height: auto; margin: 0 auto 6px; opacity: .92; }
+.bee.mark { width: 28px; height: 28px; vertical-align: -8px; margin-right: 4px; }
+main.errpage { margin-top: 6vh; text-align: center; }
+main.errpage .card { text-align: left; margin-top: 16px; }
+.errcode { font-size: 64px; font-weight: 700; letter-spacing: .18em; color: var(--amber); line-height: 1; margin: 4px 0 10px;
+  text-shadow: 0 0 18px rgba(255, 176, 32, .35); }

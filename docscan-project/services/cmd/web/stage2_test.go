@@ -72,7 +72,20 @@ func TestMode(t *testing.T) {
 	}
 	// detect-only: only the mode changes; folders and parallel scans set by the installer stay
 	os.WriteFile(p.settingsFile(), []byte(`{"watch_path":["C:\\Users","D:\\Share"],"workers":4}`), 0o644)
-	if w := do("POST", "/mode", url.Values{"mode": {"detect"}, "watch": {"Users"}, "workers": {"9"}}); w.Code != http.StatusSeeOther {
+	// fields the mode form does not have (an old page, a forged form): refused before the handler, nothing changes
+	if w := do("POST", "/mode", url.Values{"mode": {"detect"}, "watch": {"Users"}, "workers": {"9"}}); w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown fields: %d %s", w.Code, w.Body.String())
+	}
+	if set, _ := readSettings(p); set.DetectOnly != nil {
+		t.Fatal("a refused form changed the mode")
+	}
+	if w := do("POST", "/mode", url.Values{"mode": {"nonsense"}}); w.Code != http.StatusSeeOther {
+		t.Fatalf("unknown mode: %d", w.Code)
+	}
+	if set, _ := readSettings(p); set.DetectOnly != nil {
+		t.Fatal("an unknown mode value changed the mode")
+	}
+	if w := do("POST", "/mode", url.Values{"mode": {"detect"}}); w.Code != http.StatusSeeOther {
 		t.Fatalf("save mode: %d %s", w.Code, w.Body.String())
 	}
 	set, err := readSettings(p)

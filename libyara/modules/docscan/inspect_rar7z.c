@@ -211,7 +211,11 @@ static int ar_pass(docscan_result_t* r, const uint8_t* d, size_t n, const char* 
       }
     }
     else
+    {
       pending += (uint64_t) sz;
+      if (is_doc == (pass == 0))  // файл цього проходу, не взятий через ліміт
+        r->archive_skipped++;
+    }
     // перелік суцільного RAR розпаковує все пропущене: зупинитися раніше, ніж це зробить бомба
     if (
       solid

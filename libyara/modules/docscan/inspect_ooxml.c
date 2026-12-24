@@ -619,9 +619,37 @@ int docscan_archive_doc_name(const char* name)
 
 // Записати запис архіву у факти (archive_entries). enc — 1, якщо запис зашифрований (рахується завжди,
 // навіть коли список уже повний); понад DOCSCAN_MAX_ARCHIVE — лише archive_truncated.
+// 1, якщо ім'я запису (без префікса вкладення) виходить за теку архіву: сегмент "..", абсолютний шлях
+// ("/x", "\\x"), диск ("C:x"). Розпаковувач, що довіряє іменам, записав би такий файл поза текою (zip slip).
+static int archive_name_escapes(const char* name)
+{
+  // name -- з префіксом вкладення ("outer.zip/inner"): перевіряються всі сегменти; абсолютне ім'я вкладеного
+  // архіву дає порожній сегмент посередині ("outer.zip//etc/x")
+  const char* last = name;
+  if (name[0] == '/' || name[0] == '\\')
+    return 1;
+  for (const char* p = name;; p++)
+  {
+    if (*p == '/' || *p == '\\' || *p == '\0')
+    {
+      size_t l = (size_t) (p - last);
+      if (l == 0 && *p != '\0')
+        return 1;
+      if (l == 2 && last[0] == '.' && last[1] == '.')
+        return 1;
+      if (l >= 2 && last[1] == ':' && ((last[0] | 0x20) >= 'a' && (last[0] | 0x20) <= 'z'))
+        return 1;
+      if (*p == '\0')
+        return 0;
+      last = p + 1;
+    }
+  }
+}
+
 void docscan_archive_list(docscan_result_t* r, const char* name, uint64_t size, int enc)
 {
   r->archive_encrypted += enc;
+  r->archive_path_traversal += archive_name_escapes(name);
   if (r->n_archive_entries < DOCSCAN_MAX_ARCHIVE)
   {
     docscan_archive_entry_t* e = &r->archive_entries[r->n_archive_entries++];
@@ -684,6 +712,22 @@ void docscan_archive_other(docscan_result_t* r, const char* path, const uint8_t*
                            size_t* budget)
 {
   docscan_type_t t = docscan_detect_magic(d, n);
+  // глибше DOCSCAN_ARCHIVE_LEVELS архів не відкривається (лише частина для правил постачальників): це видно
+  if (level + 1 >= DOCSCAN_ARCHIVE_LEVELS)
+  {
+    if (t == DOCSCAN_TYPE_RAR || t == DOCSCAN_TYPE_7Z)
+      r->archive_skipped++;
+    else if (t == DOCSCAN_TYPE_OOXML)
+    {
+      docscan_zip* z = docscan_zip_open(d, n);
+      if (z != NULL)
+      {
+        if (!zip_is_office(z, docscan_zip_count(z)))
+          r->archive_skipped++;
+        docscan_zip_close(z);
+      }
+    }
+  }
   if (
     level + 1 < DOCSCAN_ARCHIVE_LEVELS
     && (
@@ -740,7 +784,7 @@ static void inspect_archive(docscan_zip* z, int count, docscan_result_t* r, cons
   // спершу документи (вони найважливіші в межах бюджету), потім усі інші файли
   for (int pass = 0; pass < 2; pass++)
   {
-    for (int i = 0; i < count && *budget > 0; i++)
+    for (int i = 0; i < count; i++)
     {
       char name[256], path[300];
       // пропускаємо: нечитабельне ім'я, зашифрований запис, порожнє ім'я, каталог ("dir/"),
@@ -753,27 +797,28 @@ static void inspect_archive(docscan_zip* z, int count, docscan_result_t* r, cons
         || docscan_archive_doc_name(name) != (pass == 0)
       )
         continue;
-      if (
-        pass == 0
-        && r->n_archive_docs >= DOCSCAN_MAX_ARCHIVE_DOCS
-      )
-        continue;
-      if (
-        pass == 1
-        && r->parts_bytes >= DOCSCAN_PARTS_BUDGET
-      )
-        break;
       uint64_t sz = docscan_zip_entry_size(z, i);
+      if (sz == 0)
+        continue;
+      // не перевіряється через ліміт -> archive_skipped (рахуються всі такі записи, нічого не розпаковується)
       if (
-        sz == 0
+        (pass == 0 && r->n_archive_docs >= DOCSCAN_MAX_ARCHIVE_DOCS)
+        || (pass == 1 && r->parts_bytes >= DOCSCAN_PARTS_BUDGET)
+        || *budget == 0
         || sz > DOCSCAN_ZIP_MAX_ENTRY
         || sz > *budget
       )
+      {
+        r->archive_skipped++;
         continue;
+      }
       size_t n = 0;
       uint8_t* d = docscan_zip_extract(z, i, &n);
       if (d == NULL)
+      {
+        r->archive_skipped++;
         continue;
+      }
       *budget -= n < *budget ? n : *budget;  // віднімаємо без переходу через нуль
       snprintf(path, sizeof(path), "%s%s", prefix, name);
       if (pass == 0)
