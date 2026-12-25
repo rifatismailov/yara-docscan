@@ -52,29 +52,60 @@ func (w *Watcher) critRelease(sha string) {
 	w.crit.mu.Unlock()
 }
 
+// critAppend moves one queued document from the worker's temporary file to the end of the E5Search queue.
+// The watcher is the only writer of the queue (one O_APPEND write under crit.mu); E5Search takes the queue by
+// renaming it. Opening the queue can fail for a moment (the reader holds it, an antivirus scans it), so it is
+// retried; the temporary file is removed only after the line is in the queue. If it still fails, the document is
+// released, so the next scan of the same content queues it again.
 func (w *Watcher) critAppend(tmp, sha string) error {
 	data, err := os.ReadFile(tmp)
-	os.Remove(tmp)
 	if err != nil {
+		w.critRelease(sha)
 		return err
 	}
 	if len(data) == 0 {
+		os.Remove(tmp)
 		return fmt.Errorf("yara64 reported a queued document, but its queue file is empty")
 	}
 	if data[len(data)-1] != '\n' {
 		data = append(data, '\n')
 	}
+	for try := 1; ; try++ {
+		var wrote int
+		if wrote, err = w.critWrite(data); err == nil {
+			os.Remove(tmp)
+			return nil
+		}
+		// part of the line is already in the queue: writing it again would leave a broken line plus a copy
+		if wrote > 0 || try == critTries {
+			os.Remove(tmp)
+			w.critRelease(sha)
+			return fmt.Errorf("%v (after %d tries; queued again on the next scan)", err, try)
+		}
+		time.Sleep(critPause)
+	}
+}
+
+const (
+	critTries = 20
+	critPause = 250 * time.Millisecond
+)
+
+func (w *Watcher) critWrite(data []byte) (int, error) {
 	w.crit.mu.Lock()
 	defer w.crit.mu.Unlock()
 	f, err := os.OpenFile(w.c.CriticalOut, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	_, err = f.Write(data)
+	n, err := f.Write(data)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	return err
+	if err == nil && n != len(data) {
+		err = fmt.Errorf("short write to the queue (%d of %d bytes)", n, len(data))
+	}
+	return n, err
 }
 
 // ---- macro store: <MacroDir>\<document sha256>.vba.txt (one file per document content) ----
