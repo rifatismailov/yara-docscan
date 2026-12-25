@@ -1609,50 +1609,54 @@ watcher → C:\ProgramData\DocScan\results\docscan-results.json (JSON Lines)
    `alerts.json`, — а в Discover ні; випадок 2026-11-09). Назва файлу має йти за алфавітом перед
    `0006-json_decoders.xml` — Wazuh упорядковує файли декодерів за назвою.
    **Правила.** Блок `deploy/manager/local_rules.docscan.xml` (група `docscan`) — у
-   `/var/ossec/etc/rules/local_rules.xml`; база 101090 — `decoded_as docscan-json`. Поля доступні як є
+   `/var/ossec/etc/rules/local_rules.xml`; база 102001 — `decoded_as docscan-json`. Поля доступні як є
    (`verdict`, `docfile.path`, `docscan.findings`…). Перевірка декодера: `wazuh-logtest` → `name: 'docscan-json'`.
+   **Нумерація — сегментами по 100 ID** (одна категорія — один сегмент): `1SS01–1SS49` правила виявлення,
+   `1SS50–1SS99` винятки (FP, рівень 0) до правил цього ж сегмента; кожне правило має групу `seg_<назва>`.
+   DocScan — **сегмент 20: 102001–102099** (до 2026-12-24 — 101090–101318). Нове правило DocScan — наступний
+   вільний номер у своїй половині сегмента.
 
    | ID | Рівень | Умова | Що означає |
    |---|---|---|---|
-   | 101090 | 0 | `source = docscan` | база для всіх подій DocScan (INFO — без алерту) |
-   | 101091 | 12 | `verdict = HIGH` | загальний HIGH (у т.ч. збіг вендорних YARA на exe/dll) |
-   | 101092 | 7 | `verdict = MEDIUM` | MEDIUM |
-   | 101097 | 3 | `verdict = ERROR` | файл не вдалось просканувати — лише в індекс |
-   | 101098 | 3 | `event = DisarmRetry` (нащадок 101091/101092/101101–101108) | лікування виконано після закриття файлу — підтвердження, не нова тривога |
-   | 101099 | 12 | `event = DisarmPending` | файл 24 год відкритий, не вилікувано — ручна перевірка |
-   | 101101 | 12 | `REMOTE_TEMPLATE` | віддалений шаблон (T1221) |
-   | 101102 | 12 | `PROTOCOL_HANDLER` | ms-msdt / протокол-хендлер (T1203) |
-   | 101103 | 12 | `DDE_AUTO`, `DDE_LINK` | DDE (T1559.002) |
-   | 101104 | 12 | `RTF_OBJUPDATE` | RTF objupdate (T1203) |
-   | 101105 | 12 | `LNK_*`, `EMBEDDED_LNK` | шкідливий ярлик (T1204.001, T1059.001) |
-   | 101106 | 12 | `PDF_JS_AUTO`, `PDF_LAUNCH` | шкідливий PDF |
-   | 101107 | 12 | `EMBEDDED_PE` | вкладений виконуваний файл |
-   | 101108 | 12 | `MACRO_SUSPICIOUS` | VBA-макрос (T1059.005) |
-   | 101300 | 12 | `EQUATION_EDITOR` | Equation Editor (T1203) |
-   | 101301 | 12 | `PACKAGE_EXECUTABLE` | OLE Package з exe/скриптом (T1204.002) |
-   | 101302 | 12 | `ACTIVEX_BROWSER` | ActiveX-браузер (T1203) |
-   | 101303 | 12 | `category = general` | шкідливий exe/dll/скрипт/архів (вендорні YARA) |
-   | 101310 | **12** | `EXTERNAL_OLE`, `EXTERNAL_FRAME` | зовнішній вміст (T1221) |
-   | 101311 | 7 | `MACRO_NETWORK`, `MACRO_STOMPED`, `MACRO_UNREADABLE`, `MACRO_COM`, `MACRO_API`, `MACRO_FILES`, `MACRO_REGISTRY`, `MACRO_SYSTEM`, `MACRO_SELFCODE`, `MACRO_OBFUSCATED`, `ENCRYPTED_MACRO` | макроси з небезпечними можливостями; `MACRO_PRESENT` і `MACRO_AUTOEXEC` — INFO, без алерту (T1059.005) |
-   | 101312 | 7 | `PDF_JS`, `PDF_EMBEDDED` | PDF з JS / вкладенням |
-   | 101313 | 7 | `LNK_REMOTE_TARGET`, `LNK_LOLBIN` | ярлик (T1204.001) |
-   | 101314 | **12** | `ACTIVEX` | ActiveX-елемент |
-   | 101315 | **12** | `ALTCHUNK` | altChunk (T1221) |
-   | 101316 | **12** | `XLM_MACROSHEET` | макроаркуш Excel 4.0 |
-   | 101317 | **12** | `yara_file_matches` не порожній | вендорна YARA-сигнатура в документі |
-   | 101318 | 12 | 3+ подій `docscan_medium_low` з одного `host` за 10 хв | серія підозрілих документів (кореляція) |
+   | 102001 | 0 | `source = docscan` | база для всіх подій DocScan (INFO — без алерту) |
+   | 102002 | 12 | `verdict = HIGH` | загальний HIGH (у т.ч. збіг вендорних YARA на exe/dll) |
+   | 102003 | 7 | `verdict = MEDIUM` | MEDIUM |
+   | 102004 | 3 | `verdict = ERROR` | файл не вдалось просканувати — лише в індекс |
+   | 102005 | 3 | `event = DisarmRetry` (нащадок 102002/102003/102007–102014) | лікування виконано після закриття файлу — підтвердження, не нова тривога |
+   | 102006 | 12 | `event = DisarmPending` | файл 24 год відкритий, не вилікувано — ручна перевірка |
+   | 102007 | 12 | `REMOTE_TEMPLATE` | віддалений шаблон (T1221) |
+   | 102008 | 12 | `PROTOCOL_HANDLER` | ms-msdt / протокол-хендлер (T1203) |
+   | 102009 | 12 | `DDE_AUTO`, `DDE_LINK` | DDE (T1559.002) |
+   | 102010 | 12 | `RTF_OBJUPDATE` | RTF objupdate (T1203) |
+   | 102011 | 12 | `LNK_*`, `EMBEDDED_LNK` | шкідливий ярлик (T1204.001, T1059.001) |
+   | 102012 | 12 | `PDF_JS_AUTO`, `PDF_LAUNCH` | шкідливий PDF |
+   | 102013 | 12 | `EMBEDDED_PE` | вкладений виконуваний файл |
+   | 102014 | 12 | `MACRO_SUSPICIOUS` | VBA-макрос (T1059.005) |
+   | 102015 | 12 | `EQUATION_EDITOR` | Equation Editor (T1203) |
+   | 102016 | 12 | `PACKAGE_EXECUTABLE` | OLE Package з exe/скриптом (T1204.002) |
+   | 102017 | 12 | `ACTIVEX_BROWSER` | ActiveX-браузер (T1203) |
+   | 102018 | 12 | `category = general` | шкідливий exe/dll/скрипт/архів (вендорні YARA) |
+   | 102019 | **12** | `EXTERNAL_OLE`, `EXTERNAL_FRAME` | зовнішній вміст (T1221) |
+   | 102020 | 7 | `MACRO_NETWORK`, `MACRO_STOMPED`, `MACRO_UNREADABLE`, `MACRO_COM`, `MACRO_API`, `MACRO_FILES`, `MACRO_REGISTRY`, `MACRO_SYSTEM`, `MACRO_SELFCODE`, `MACRO_OBFUSCATED`, `ENCRYPTED_MACRO` | макроси з небезпечними можливостями; `MACRO_PRESENT` і `MACRO_AUTOEXEC` — INFO, без алерту (T1059.005) |
+   | 102021 | 7 | `PDF_JS`, `PDF_EMBEDDED` | PDF з JS / вкладенням |
+   | 102022 | 7 | `LNK_REMOTE_TARGET`, `LNK_LOLBIN` | ярлик (T1204.001) |
+   | 102023 | **12** | `ACTIVEX` | ActiveX-елемент |
+   | 102024 | **12** | `ALTCHUNK` | altChunk (T1221) |
+   | 102025 | **12** | `XLM_MACROSHEET` | макроаркуш Excel 4.0 |
+   | 102026 | **12** | `yara_file_matches` не порожній | вендорна YARA-сигнатура в документі |
+   | 102027 | 12 | 3+ подій `docscan_medium_low` з одного `host` за 10 хв | серія підозрілих документів (кореляція) |
 
    **Рівні під Telegram (поріг 12+).** MEDIUM ділиться на два кошики: напрямки, майже ніколи не легітимні
    в профілі користувача (зовнішній вміст, ActiveX, altChunk, XLM, вендорна сигнатура в документі), мають
    рівень **12** і групу `docscan_medium_alert` — опис «DocScan MEDIUM (тривога)»; шумніші (макроси, PDF з
    JS/вкладенням, ярлики, загальний MEDIUM) — рівень 7 і група `docscan_medium_low`, а серію з 3+ таких
-   подій на одній машині за 10 хв ловить кореляція 101318 (рівень 12).
+   подій на одній машині за 10 хв ловить кореляція 102027 (рівень 12).
 
    Кожне правило має групу напрямку (`docscan_remote_template`, `docscan_dde`, `docscan_lnk`, `docscan_pdf`,
    `docscan_macro`, `docscan_equation`, `docscan_package`, `docscan_activex`, `docscan_general`,
    `docscan_external`, `docscan_altchunk`, `docscan_xlm`, `docscan_yara`…) — фільтр у дашборді: `rule.groups`.
 
-   101101–101108 — дочірні до 101091, тобто лише для HIGH; в описі — доказ (URL, команда DDE, ціль LNK,
+   102007–102014 — дочірні до 102002, тобто лише для HIGH; в описі — доказ (URL, команда DDE, ціль LNK,
    рядки VBA) і результат лікування `$(disarm)`.
 3. **Перевірити й застосувати:**
    ```bash
@@ -1662,7 +1666,7 @@ watcher → C:\ProgramData\DocScan\results\docscan-results.json (JSON Lines)
    ```json
    {"source":"docscan","category":"document","docfile":{"path":"C:\\Users\\u\\Desktop\\a.docx","sha256":"00"},"verdict":"HIGH","docscan":{"findings":["DDE_AUTO"],"evidence":{"dde_command":"DDEAUTO cmd.exe"}},"yara_file_matches":[],"disarm":"stripped:dde","errors":[]}
    ```
-   очікується `id: '101103'`, `level: '12'`.
+   очікується `id: '102009'`, `level: '12'`.
 
 `logall` / `logall_json` у `ossec.conf` менеджера для алертів **не потрібні** — вони пишуть усі події в
 `archives.*` (корисно лише для налагодження, швидко займають диск).
@@ -1675,7 +1679,7 @@ watcher → C:\ProgramData\DocScan\results\docscan-results.json (JSON Lines)
 `summary` — **опис людською мовою**: `findings_text` правил політики + «YARA <правило> (in <частина>) - <meta.description>» для
 кожного vendor-збігу, що рахується + правила по коду макросу + «action: <лікування>» (≤ 600 символів; службові
 слова англійською, `findings_text` — з `meta.text` політики); його
-показують описи правил менеджера 101091/101092 (`$(summary)`).
+показують описи правил менеджера 102002/102003 (`$(summary)`).
 `macro` — **збережений код макросів** (лише документи з VBA): `{file, size, uploaded}`. Watcher передає yara64
 `--docscan-extract`, код (до лікування) лягає в `C:\ProgramData\DocScan\macros\<sha256 документа>.vba.txt`:
 заголовок (рядки-коментарі VBA, UTF-8: ПК, шлях, sha256, знахідки, час), далі код у кодуванні проєкту (зазвичай 1251).
@@ -1711,7 +1715,7 @@ yara_descriptions[{rule, description}], details[]}`. В індексі все ц
 | агент | `ossec.log` агента | без `ERROR`; з debug-логом logcollector — `Read N lines from …docscan-results.json` |
 | менеджер | `/var/ossec/logs/alerts/alerts.json` | `jq -c 'select(.rule.groups[]?=="docscan") \| {timestamp,agent:.agent.name,id:.rule.id,d:.rule.description}'` |
 | менеджер | `/var/log/filebeat/filebeat*` | немає `Cannot index event` з `docscan` |
-| дашборд | Discover, `wazuh-alerts-*` | `rule.groups:docscan` |
+| дашборд | Discover, `wazuh-alerts-*` | `rule.groups:docscan`; готові пошуки й дашборд «DocScan» — `deploy/manager/docscan-discover.ndjson` (імпорт: `POST /api/saved_objects/_import?overwrite=true`, заголовок `osd-xsrf: true`; index-pattern id `wazuh-alerts-*`) |
 
 Типові проблеми: алерт є в `alerts.json`, але не в Discover → конфлікт типу поля (див. вище, лог Filebeat);
 немає нічого в `alerts.json` → `wazuh-logtest` з рядком із `docscan-results.json` (правило/декодер) і
@@ -2023,7 +2027,7 @@ UTF-8 (`put_utf8`, `cpy_utf16` у lnk.c; `WideCharToMultiByte` у yara.c), що�
 11. libyara: SCAN_FINISHED → print_docscan_json(): 2-й скан (VBA і кожна частина parts[]) → друк JSON
 12. yara.c: після скану, якщо --docscan-disarm і є дія/HIGH → do_disarm() → disarm.c docscan_disarm()
 13. Вотчер: scanFile розбирає JSON, рахує вердикт запису, summary; coordinator.write — рядок у docscan-results.json
-14. Агент Wazuh читає docscan-results.json (<localfile> json) → менеджер → правила local_rules.docscan.xml (101090…) → алерт
+14. Агент Wazuh читає docscan-results.json (<localfile> json) → менеджер → правила local_rules.docscan.xml (102001…) → алерт
 ```
 
 Запасний PowerShell-вотчер (`install.ps1 -WatcherEngine ps`) проходить ті самі кроки однією чергою:
