@@ -695,6 +695,10 @@ YARA тут лише швидкий відбір: шукає в **тексті**
   перейменуванням** (`critical.json` → напр. `critical.sending.json`; якщо yara64 саме пише — перейменування
   відмовить, повторити за мить), відправляє рядки по одному й видаляє файл. Тека доступна лише SYSTEM і
   адміністраторам (повні тексти документів).
+- **Хто пише чергу**: yara64 пише запис у тимчасовий файл свого сканування, а в `critical.json` його дописує лише watcher
+  (один процес, по черзі, `O_APPEND`). Якщо черга саме зайнята (E5Search її перейменовує, антивірус перевіряє), запис
+  повторюється до 20 разів по 250 мс; тимчасовий файл видаляється лише після запису; не вдалося — документ піде в чергу
+  при наступному скані того самого вмісту. Частково записаний рядок не повторюється (щоб не лишити зламаний рядок і копію).
 - **Вивід**: `docscan-critical: queued fragments=N rules=a,b` у stdout; текст документа ніде не друкується.
   Окремих кодів завершення немає. У записі для Wazuh — лише `critical: {queued, fragments, rules}`.
 - **На всіх ПК.** Критичні правила — частина пакета правил: `critical/*.yar` у `DocScan-rules.zip` (будь-яка кількість
@@ -1645,6 +1649,15 @@ watcher → C:\ProgramData\DocScan\results\docscan-results.json (JSON Lines)
    | 102025 | **12** | `XLM_MACROSHEET` | макроаркуш Excel 4.0 |
    | 102026 | **12** | `yara_file_matches` не порожній | вендорна YARA-сигнатура в документі |
    | 102027 | 12 | 3+ подій `docscan_medium_low` з одного `host` за 10 хв | серія підозрілих документів (кореляція) |
+   | 102028 | 3 | `event: Admin` | аудит: будь-яка дія адміністратора вебу або служби (лише в індекс) |
+   | 102029 | 5 | `admin.action` `login-failed` / `login-refused` / `session-refused` / `confirm-failed` | невдалий вхід у веб або повторне підтвердження паролем (T1110) |
+   | 102030 | **12** | `login-locked` | вхід заблоковано після серії невдалих спроб |
+   | 102031 | **12** | 5+ подій 102029 з одного `host` за 5 хв | підбір пароля до вебу (кореляція) |
+   | 102032 | 8 | `local-white-added`, `quarantine-deleted` | захист послаблено через веб (T1562.001) |
+   | 102038 | 8 | `watcher-settings` з `-> mode detect-only` | режим переведено на «лише виявлення» |
+   | 102033 | **12** | `config-changed-outside-web`, `config-deleted-outside-web` | налаштування змінено не через веб — втручання |
+   | 102034 | 5 | `watcher-stopped` | служба зупиняється (оновлення, інсталятор, вимкнення Windows або вручну; з тексту причини оновлення від ручної зупинки не відрізнити — дивитися, чи є поруч `Update success` і `watcher-started`) |
+   | 102035 / 102036 / 102037 | 3 / 0 / 10 | `event: Update`, `update.status` success / current / rollback·failed·error | оновлення програми чи правил; збій — тривога |
 
    **Рівні під Telegram (поріг 12+).** MEDIUM ділиться на два кошики: напрямки, майже ніколи не легітимні
    в профілі користувача (зовнішній вміст, ActiveX, altChunk, XLM, вендорна сигнатура в документі), мають
@@ -1715,7 +1728,7 @@ yara_descriptions[{rule, description}], details[]}`. В індексі все ц
 | агент | `ossec.log` агента | без `ERROR`; з debug-логом logcollector — `Read N lines from …docscan-results.json` |
 | менеджер | `/var/ossec/logs/alerts/alerts.json` | `jq -c 'select(.rule.groups[]?=="docscan") \| {timestamp,agent:.agent.name,id:.rule.id,d:.rule.description}'` |
 | менеджер | `/var/log/filebeat/filebeat*` | немає `Cannot index event` з `docscan` |
-| дашборд | Discover, `wazuh-alerts-*` | `rule.groups:docscan`; готові пошуки й дашборд «DocScan» — `deploy/manager/docscan-discover.ndjson` (імпорт: `POST /api/saved_objects/_import?overwrite=true`, заголовок `osd-xsrf: true`; index-pattern id `wazuh-alerts-*`) |
+| дашборд | Discover, `wazuh-alerts-*` | `rule.groups:docscan`; готові пошуки й дашборд «DocScan» — `deploy/manager/docscan-discover.ndjson` (імпорт: `POST /api/saved_objects/_import?overwrite=true`, заголовок `osd-xsrf: true`). «Усі події» і «Критична інформація» — на `wazuh-archives-*` (там і INFO, 30 днів; номер правила лише в тривог), «Тривоги», «Лікування не вдалось», «Помилки» — на `wazuh-alerts-*`. Нові поля в index pattern — кнопка Refresh field list |
 
 Типові проблеми: алерт є в `alerts.json`, але не в Discover → конфлікт типу поля (див. вище, лог Filebeat);
 немає нічого в `alerts.json` → `wazuh-logtest` з рядком із `docscan-results.json` (правило/декодер) і

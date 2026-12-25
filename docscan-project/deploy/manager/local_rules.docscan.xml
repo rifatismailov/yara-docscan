@@ -235,4 +235,107 @@
     <group>docscan_high,docscan_correlation,docscan,seg_docscan,</group>
   </rule>
 
+  <!-- ===== аудит DocScan (event Admin: веб, служба watcher) і оновлення (event Update) ===== -->
+  <!-- будь-яка дія адміністратора або служби — в індекс, без тривоги -->
+  <rule id="102028" level="3">
+    <if_sid>102001</if_sid>
+    <field name="event">^Admin$</field>
+    <description>DocScan аудит: $(admin.action) — $(admin.user) ($(admin.via))</description>
+    <group>docscan_admin,docscan,seg_docscan,</group>
+  </rule>
+
+  <!-- невдалий вхід у веб DocScan (неправильний пароль, немає такого користувача, відмова в сесії, повторне
+       підтвердження паролем не пройшло) -->
+  <rule id="102029" level="5">
+    <if_sid>102028</if_sid>
+    <field name="admin.action" type="pcre2">^(login-failed|login-refused|session-refused|confirm-failed)$</field>
+    <description>DocScan веб: невдалий вхід / підтвердження — $(admin.action) $(admin.user) (Windows: $(admin.windows_user), $(admin.via))</description>
+    <mitre><id>T1110</id></mitre>
+    <group>docscan_admin,docscan_auth_failed,authentication_failed,docscan,seg_docscan,</group>
+  </rule>
+
+  <!-- вхід заблоковано після серії невдалих або 5+ невдалих за 5 хв на одному ПК — підбір пароля -->
+  <rule id="102030" level="12">
+    <if_sid>102028</if_sid>
+    <field name="admin.action">^login-locked$</field>
+    <description>DocScan веб: вхід заблоковано після невдалих спроб — $(admin.user) на $(host)</description>
+    <mitre><id>T1110</id></mitre>
+    <group>docscan_admin,docscan_auth_failed,docscan,seg_docscan,</group>
+  </rule>
+  <rule id="102031" level="12" frequency="5" timeframe="300">
+    <if_matched_sid>102029</if_matched_sid>
+    <same_field>host</same_field>
+    <description>DocScan веб: 5+ невдалих входів за 5 хв на $(host) — можливий підбір пароля</description>
+    <mitre><id>T1110</id></mitre>
+    <group>docscan_admin,docscan_auth_failed,docscan,seg_docscan,</group>
+  </rule>
+
+  <!-- захист послаблено через веб: локальний виняток, видалено з карантину -->
+  <rule id="102032" level="8">
+    <if_sid>102028</if_sid>
+    <field name="admin.action" type="pcre2">^(local-white-added|quarantine-deleted)$</field>
+    <description>DocScan: захист послаблено — $(admin.action) $(admin.user) $(admin.detail)</description>
+    <mitre><id>T1562.001</id></mitre>
+    <group>docscan_admin,docscan_tamper,docscan,seg_docscan,</group>
+  </rule>
+
+  <!-- режим переведено на «лише виявлення» (знешкодження вимкнено) -->
+  <rule id="102038" level="8">
+    <if_sid>102028</if_sid>
+    <field name="admin.action">^watcher-settings$</field>
+    <field name="admin.detail" type="pcre2">-> mode detect-only$</field>
+    <description>DocScan: захист послаблено — режим лише виявлення ($(admin.user): $(admin.detail))</description>
+    <mitre><id>T1562.001</id></mitre>
+    <group>docscan_admin,docscan_tamper,docscan,seg_docscan,</group>
+  </rule>
+
+  <!-- налаштування змінили або видалили не через веб (руками або чужою програмою) — втручання -->
+  <rule id="102033" level="12">
+    <if_sid>102028</if_sid>
+    <field name="admin.action" type="pcre2">^(config-changed-outside-web|config-deleted-outside-web)$</field>
+    <description>DocScan: налаштування змінено не через веб — $(admin.action) $(admin.detail)</description>
+    <mitre><id>T1562.001</id></mitre>
+    <group>docscan_admin,docscan_tamper,docscan,seg_docscan,</group>
+  </rule>
+
+  <!-- служба DocScan зупиняється: оновлення, інсталятор, вимкнення Windows або хтось зупинив руками.
+       Рівень 5 — видно, але не тривога (зупинку під час оновлення супроводжує Update success) -->
+  <rule id="102034" level="5">
+    <if_sid>102028</if_sid>
+    <field name="admin.action">^watcher-stopped$</field>
+    <description>DocScan: служба watcher зупиняється — $(admin.detail)</description>
+    <mitre><id>T1489</id></mitre>
+    <group>docscan_admin,docscan_service,docscan,seg_docscan,</group>
+  </rule>
+
+  <!-- оновлення програми / правил: успіх — в індекс; відкат, збій, помилка — тривога -->
+  <rule id="102035" level="3">
+    <if_sid>102001</if_sid>
+    <field name="event">^Update$</field>
+    <description>DocScan оновлення $(update.component): $(update.status) $(update.from) -> $(update.to)</description>
+    <group>docscan_update,docscan,seg_docscan,</group>
+  </rule>
+  <rule id="102036" level="0">
+    <if_sid>102035</if_sid>
+    <field name="update.status">^current$</field>
+    <description>DocScan оновлення $(update.component): нічого нового</description>
+    <group>docscan_update,docscan,seg_docscan,</group>
+  </rule>
+  <rule id="102037" level="10">
+    <if_sid>102035</if_sid>
+    <field name="update.status" type="pcre2">^(rollback|failed|error)$</field>
+    <description>DocScan оновлення $(update.component) не вдалося: $(update.status) $(update.from) -> $(update.to) — $(update.message)</description>
+    <group>docscan_update,docscan_update_failed,docscan,seg_docscan,</group>
+  </rule>
+
+  <!-- третій прохід: у тексті документа фрази з критичних правил, текст пішов у чергу E5Search.
+       Не загроза, а відбір на аналіз: рівень 5 — у індекс (пошук «DocScan - критична інформація»), без тривоги.
+       Документ з HIGH / MEDIUM спрацює своїм правилом вище (воно раніше в списку). -->
+  <rule id="102039" level="5">
+    <if_sid>102001</if_sid>
+    <field name="critical.queued">^true$</field>
+    <description>DocScan: критична інформація ($(critical.rules)) — у чергу E5Search, фрагментів $(critical.fragments) | $(docfile.path)</description>
+    <group>docscan_critical,docscan,seg_docscan,</group>
+  </rule>
+
 </group>
