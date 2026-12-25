@@ -9,7 +9,7 @@
 #    doc-scan / yara-scan (the agents no longer have those scripts — install.ps1 removed them)
 # 3) checks the configuration with wazuh-analysisd -t and only then restarts the manager;
 #    on a failed check everything is rolled back.
-# Rules for the DocScan JSON events (group "docscan", 101090-101108) live in
+# Rules for the DocScan JSON events (group "docscan", 102001-102014) live in
 # /var/ossec/etc/rules/local_rules.xml — this script does NOT install a second rule set.
 set -eu
 
