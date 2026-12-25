@@ -1,6 +1,7 @@
 package main
 
 import (
+	"docscan/services/pkg/rulesource"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -125,6 +126,13 @@ func TestUpdates(t *testing.T) {
 	page := do("GET", "/updates", nil).Body.String()
 	if strings.Contains(page, fakeLists) {
 		t.Fatal("the token must never reach the page")
+	}
+	// updater.json without "rules": the pages show the default rules source, the same the updater uses
+	if !strings.Contains(page, rulesource.DefaultMirror) || !strings.Contains(page, "за замовчуванням") {
+		t.Fatal("/updates must show the default rules source (Anthophila_Pollen full)")
+	}
+	if st := do("GET", "/", nil).Body.String(); !strings.Contains(st, rulesource.DefaultMirror) || !strings.Contains(st, "за замовчуванням") {
+		t.Fatal("the status page must show the default rules source (Anthophila_Pollen full)")
 	}
 	form := url.Values{"mode": {"mirror"}, "mirror": {"https://example.org/docscan"}, "every": {"6"}, "repo": {"rifatismailov/yara-docscan"},
 		"rules_mirror": {"https://example.org/rules"}, "extra_keys": {key}, "lists_url": {"https://example.org/lists"}, "lists_keys": {key}, "lists_every": {"24"}}

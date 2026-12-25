@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"docscan/services/pkg/manifest"
+	"docscan/services/pkg/rulesource"
 )
 
 const (
@@ -39,12 +40,9 @@ const (
 	watcherService    = "DocScanWatcher"
 )
 
-// DefaultRulesRepo — репозиторій релізів правил на GitHub (джерело для Anthophila_Hive; ПК беруть його, лише якщо
-// rules.github.repo вказано явно іншим або rules.mirror.url = "github").
-const DefaultRulesRepo = "rifatismailov/yara-docscan-rules"
-
-// DefaultRulesMirror — основа правил за замовчуванням: редакція full Anthophila_Pollen (виявлення + критичні правила).
-const DefaultRulesMirror = "https://raw.githubusercontent.com/rifatismailov/Anthophila_Pollen/main/full"
+// DefaultRulesRepo, DefaultRulesMirror — see pkg/rulesource (the same values on the web pages).
+const DefaultRulesRepo = rulesource.DefaultRepo
+const DefaultRulesMirror = rulesource.DefaultMirror
 
 func (u *Updater) rulesDir() string { return filepath.Join(u.installDir, "rules") }
 
