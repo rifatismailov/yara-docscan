@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"docscan/services/pkg/manifest"
+	"docscan/services/pkg/rulesource"
 )
 
 // Config — updater.json (<DataDir>\update\updater.json; пише install.ps1 з параметрів -Update*, далі його можна
@@ -109,8 +110,8 @@ func loadConfig(path, dataDir string) (*Config, error) {
 	}
 	// правила: rules.mirror.url, інакше явно вказаний rules.github.repo, інакше основа — Anthophila_Pollen full
 	// (і старі конфіги з rules.github.repo = DefaultRulesRepo, який записували інсталятори до 2026-12-21)
-	if c.Rules.Mirror.URL == "" && (c.Rules.GitHub.Repo == "" || c.Rules.GitHub.Repo == DefaultRulesRepo) {
-		c.Rules.Mirror.URL = DefaultRulesMirror
+	if c.Rules.Mirror.URL == "" {
+		c.Rules.Mirror.URL, _ = rulesource.Mirror("", c.Rules.GitHub.Repo)
 	}
 	if c.Rules.GitHub.Repo == "" {
 		c.Rules.GitHub.Repo = DefaultRulesRepo

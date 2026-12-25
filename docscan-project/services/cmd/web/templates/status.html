@@ -43,7 +43,7 @@
 <table class="kv">
 <tr><th>режим</th><td>{{if .UpdMode}}{{.UpdMode}}{{else}}—{{end}}</td></tr>
 {{if .UpdMirror}}<tr><th>програма</th><td class="path">{{.UpdMirror}}</td></tr>{{end}}
-{{if .RulesMirror}}<tr><th>правила</th><td class="path">{{.RulesMirror}}</td></tr>{{end}}
+<tr><th>правила</th><td class="path">{{if .RulesOff}}не оновлюються{{else}}{{.RulesMirror}}{{if .RulesDefault}} <span class="muted">— Anthophila_Pollen full (GitHub), за замовчуванням</span>{{end}}{{end}}</td></tr>
 {{if .ListsURL}}<tr><th>списки</th><td class="path">{{.ListsURL}}</td></tr>{{end}}
 </table>
 {{if .Updates}}<table><tr><th>час</th><th>що</th><th>результат</th><th>версія</th><th>повідомлення</th></tr>

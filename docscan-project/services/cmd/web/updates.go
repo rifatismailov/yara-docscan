@@ -5,6 +5,7 @@ package main
 // «Перевірити зараз» — файл update\check-now (служба бачить його за 30 с). Опис: docscan-project/DOCSCAN.md#web.
 
 import (
+	"docscan/services/pkg/rulesource"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -100,6 +101,10 @@ type updData struct {
 	Extra    string // ключі — по одному в рядку
 	ListKeys string
 	HasToken bool
+	// джерело правил, що діє зараз (порожнє поле форми = основа за замовчуванням)
+	RulesNow     string
+	RulesDefault bool
+	RulesDefURL  string
 }
 
 func lines(s string) []string {
@@ -120,6 +125,11 @@ func (s *server) updates(q *req) {
 	}
 	show := func(c updConfig, e error) {
 		d := updData{C: c, Extra: strings.Join(c.ExtraPublicKeys, "\r\n"), ListKeys: strings.Join(c.Lists.PublicKeys, "\r\n"), HasToken: c.Lists.Token != ""}
+		d.RulesNow, d.RulesDefault = rulesource.Mirror(c.Rules.Mirror.URL, c.Rules.GitHub.Repo)
+		if d.RulesNow == "" {
+			d.RulesNow = "github: " + c.Rules.GitHub.Repo
+		}
+		d.RulesDefURL = rulesource.DefaultMirror
 		d.C.Lists.Token = "" // токен у форму не віддається
 		if e != nil {
 			s.renderErr(q, "updates", "Оновлення", d, e)

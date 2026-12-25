@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"docscan/services/pkg/orglists"
+	"docscan/services/pkg/rulesource"
 )
 
 type listState struct {
@@ -37,7 +38,9 @@ type statusData struct {
 	Lists          []listState
 	UpdMode        string
 	UpdMirror      string
-	RulesMirror    string
+	RulesMirror    string // джерело правил, що діє (rulesource.Mirror), або "github: <repo>"
+	RulesDefault   bool   // RulesMirror — основа за замовчуванням (Anthophila_Pollen full)
+	RulesOff       bool
 	ListsURL       string
 	Updates        []updRec
 	Counts         map[string]int // за 24 год: HIGH / MEDIUM / LOW / INFO / SKIPPED
@@ -95,12 +98,19 @@ func (s *server) status(q *req) {
 		Mode   string `json:"mode"`
 		Mirror urlRef `json:"mirror"`
 		Rules  struct {
-			Mirror urlRef `json:"mirror"`
+			Off    bool    `json:"off"`
+			Mirror urlRef  `json:"mirror"`
+			GitHub repoRef `json:"github"`
 		} `json:"rules"`
 		Lists urlRef `json:"lists"`
 	}
 	readJSON(s.p.updaterJSON(), &u)
-	d.UpdMode, d.UpdMirror, d.RulesMirror, d.ListsURL = u.Mode, u.Mirror.URL, u.Rules.Mirror.URL, u.Lists.URL
+	d.UpdMode, d.UpdMirror, d.ListsURL = u.Mode, u.Mirror.URL, u.Lists.URL
+	d.RulesMirror, d.RulesDefault = rulesource.Mirror(u.Rules.Mirror.URL, u.Rules.GitHub.Repo)
+	if d.RulesMirror == "" {
+		d.RulesMirror = "github: " + u.Rules.GitHub.Repo
+	}
+	d.RulesOff = u.Rules.Off
 	for _, l := range tailLines(s.p.updatesLog(), 12) {
 		var r struct {
 			Timestamp string `json:"timestamp"`

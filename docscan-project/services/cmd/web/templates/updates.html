@@ -22,8 +22,9 @@
 
 <section class="card"><h2>Правила</h2><div class="stack">
   <label><input type="checkbox" name="rules_off" {{if .C.Rules.Off}}checked{{end}}> не оновлювати правила</label>
-  <label class="lbl">дзеркало правил (порожньо — те саме, що програми) <input name="rules_mirror" value="{{.C.Rules.Mirror.URL}}"></label>
-  <label class="lbl">репозиторій релізів правил (github) <input name="rules_repo" value="{{.C.Rules.GitHub.Repo}}" placeholder="rifatismailov/yara-docscan-rules"></label>
+  <p>зараз правила звідси: <span class="path">{{if .C.Rules.Off}}не оновлюються{{else}}{{.RulesNow}}{{end}}</span>{{if and .RulesDefault (not .C.Rules.Off)}} — Anthophila_Pollen full (GitHub), за замовчуванням{{end}}</p>
+  <label class="lbl">дзеркало правил (порожньо — Anthophila_Pollen full, GitHub) <input name="rules_mirror" value="{{.C.Rules.Mirror.URL}}" placeholder="{{.RulesDefURL}}"></label>
+  <label class="lbl">репозиторій релізів правил на GitHub (лише коли дзеркало порожнє; порожньо — Anthophila_Pollen) <input name="rules_repo" value="{{.C.Rules.GitHub.Repo}}"></label>
   <label class="lbl">ключі організації (ed25519:…, по одному в рядку) <textarea name="extra_keys" rows="2">{{.Extra}}</textarea></label>
 </div></section>
 </div>
