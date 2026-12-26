@@ -537,7 +537,7 @@ rule ORG_HUGE_PART { meta: severity = "MEDIUM" finding = "HUGE_PART"
 | `rules/tools/fp_scan.ps1` | перевірка на хибні спрацювання | `cand.yarc` по чистій Windows (`C:\Windows`, `Program Files`, `ProgramData`) з `--file-vars` → `hits.txt`, `summary.txt` |
 
 **Як збирається vendor-набір** (`python3 rules/tools/build_vendor_rules.py [--fetch]`):
-1. Джерела — `docscan-project/vendor-sources/` (не в git), коміти зафіксовані в `SOURCES`:
+1. Джерела — клони в `vendor-sources/` робочої теки репозиторію правил (не в git), коміти зафіксовані в `SOURCES`:
    Neo23x0/signature-base, Yara-Rules/rules, elastic/protections-artifacts, bartblaze/Yara-rules,
    InQuest/yara-rules, ditekshen/detection, reversinglabs/reversinglabs-yara-rules; YARA-Forge — не git, а
    зафіксований реліз (`release:20261108`, zip пакета `core`) (**власних правил ми не пишемо — лише готові
@@ -1933,7 +1933,6 @@ docscan-project/
   watcher/docscan-watcher.ps1   запасний вотчер (PowerShell 5.1, install.ps1 -WatcherEngine ps)
   deploy/                    install.ps1, uninstall.ps1, build_package.ps1, DocScan-Install.ps1, manager/ (Wazuh)
   ci/cirun/                  публікація (Go): коміт + push, release, rules-release, rules; config.example.yaml
-  vendor-sources/            клони джерел правил (НЕ в git)
   DOCSCAN.md                 цей документ — єдина документація проєкту
   deploy/README.txt          інструкція адміна в пакеті
 
@@ -2608,7 +2607,7 @@ Go-вотчері (`services/cmd/watcher/config.go`: `defDocExt` / `defGenExt`) 
 #### Нове джерело правил
 
 1. Перевірити ліцензію (без ліцензії в публічний репозиторій не беремо).
-2. `git clone` у `docscan-project/vendor-sources/<ім'я>`, записати коміт у `SOURCES`, ліцензію — у список у `build()`.
+2. `git clone` у `vendor-sources/<ім'я>` робочої теки репозиторію правил, записати коміт у `SOURCES`, ліцензію — у список у `build()`.
 3. Рядки в `vendor-selection.txt`: `<тека> <джерело> <шлях>` (`maldoc/<ім'я>` для документних, `general/<ім'я>` для решти).
 4. У репозиторії правил (yara-docscan-rules): `python3 tools/build_vendor_rules.py`, переглянути `vendor-report.md`; потім `cirun rules-release --critical <docscan-critical>` (з `--dry-run` — лише перевірка).
 5. Перевірка на хибні: легітимні документи + `fp_scan.ps1` на чистій Windows; шумні → `DROP` з причиною.

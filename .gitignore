@@ -94,8 +94,6 @@ tests/mapper
 
 # DocScan: never publish
 /.claude/
-/attack-vectors
-/docscan-project/vendor-sources/
 # tests and test data live in github.com/rifatismailov/docscan-test-vectors; customer samples never anywhere public
 /docscan-project/test-samples/
 /docscan-project/test-range/
