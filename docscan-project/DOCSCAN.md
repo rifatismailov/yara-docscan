@@ -390,7 +390,7 @@ yara64.exe -w --docscan-json
 | `results\retry.json` | пише і читає: файли, що чекають знешкодження | — |
 | `quarantine\*.docscan-bak` | пише (сам і через yara64) | веб: повернути або видалити |
 | `macros\` | **пише** код VBA `<sha256>.vba.txt` і звіт про об'єкти `<sha256>.objects.txt` (разом зберігаються 90 днів, до 500 МБ: `-MacroKeepDays`, `-MacroMaxMB`); `sent.txt` — які коди VBA вже на колекторі; `extract-<N>.tmp`, `objects-<N>.tmp` | читає веб (сторінка «Об'єкти») |
-| `critical\critical.json` | **дописує** чергу третього проходу; `critical-<N>.part` — тимчасові | окрема програма відправки в E5Search |
+| `critical\critical.json` | **дописує** чергу третього проходу; `critical-<N>.part` — тимчасові | служба E5Search забирає перейменуванням |
 | `settings.json` | **читає**, перевіряє зміну раз на 5 с: режим, режим флешок — одразу; теки й кількість сканувань — лише при старті | пишуть веб та `install.ps1` |
 | `lists\whitelist.json` | **читає**, перечитує при зміні; зламаний файл не береться, лишається попередній | пише DocScanUpdater або `install.ps1` |
 | `lists\whitelist.local.json` | **читає** так само | пише веб |
@@ -674,7 +674,9 @@ CVE-2017-11882 (signature-base, Yara-Rules), `mhtml:`/CVE-2021-40444 (signature-
 ## Третій прохід: критична інформація (E5Search)
 
 YARA тут лише швидкий відбір: шукає в **тексті** документа фрази з критичних правил і, якщо знайшла,
-кладе повний текст у чергу. Вердикт виносить E5Search; відправляє в нього інший watcher.
+кладе повний текст у чергу. Вердикт виносить окрема служба [Anthophila_E5Search](https://github.com/rifatismailov/Anthophila_E5Search):
+вона сама забирає чергу, перевіряє зміст моделлю `multilingual-e5-small` на цьому ж ПК (без мережі) і пише вердикт
+для Wazuh у `C:\ProgramData\Anthophila_E5Search\results\E5Search-results.json`.
 
 - **Виклик** (watcher додає для категорії `document`, той самий запуск yara64, що й `--docscan-json`):
   `yara64 --critical-rules=<InstallDir>\rules\critical --critical-out=<critical.json> [--critical-chunk=700,120] ...`
@@ -691,10 +693,11 @@ YARA тут лише швидкий відбір: шукає в **тексті**
   правила `e5_chunk_size`/`e5_chunk_overlap`, потім `--critical-chunk`, потім 700/120; межі 200..1500 і 0..size/2).
   Код: `libyara/modules/docscan/critical.c`.
 - **Черга** `C:\ProgramData\DocScan\critical\critical.json` — JSON Lines: один документ (схема 2.0, як
-  `yara_sender_example.json`) на рядок. YARA лише **дописує** рядок (один запис) у кінець. Інший watcher **забирає файл
-  перейменуванням** (`critical.json` → напр. `critical.sending.json`; якщо yara64 саме пише — перейменування
-  відмовить, повторити за мить), відправляє рядки по одному й видаляє файл. Тека доступна лише SYSTEM і
-  адміністраторам (повні тексти документів).
+  `yara_sender_example.json`) на рядок. E5Search **забирає файл перейменуванням** (`critical.json` →
+  `critical.sending-<час>-<pid>.json`; поки файл відкритий на запис, перейменування не вийде, і E5Search повторює),
+  перевіряє кожен рядок, кладе його у свою зашифровану чергу й лише тоді видаляє файл. Після збою незакінчений
+  `sending`-файл розбирається першим, дублів немає. Тека доступна лише SYSTEM і адміністраторам (повні тексти
+  документів); E5Search перед кожним забиранням перевіряє її права і не чіпає, якщо читати чи писати можуть інші.
 - **Хто пише чергу**: yara64 пише запис у тимчасовий файл свого сканування, а в `critical.json` його дописує лише watcher
   (один процес, по черзі, `O_APPEND`). Якщо черга саме зайнята (E5Search її перейменовує, антивірус перевіряє), запис
   повторюється до 20 разів по 250 мс; тимчасовий файл видаляється лише після запису; не вдалося — документ піде в чергу
@@ -1612,6 +1615,10 @@ watcher → C:\ProgramData\DocScan\results\docscan-results.json (JSON Lines)
    денному індексі й до півночі відкидав усі алерти DocScan з об'єктом `docscan` (у Telegram вони приходили — з
    `alerts.json`, — а в Discover ні; випадок 2026-11-09). Назва файлу має йти за алфавітом перед
    `0006-json_decoders.xml` — Wazuh упорядковує файли декодерів за назвою.
+   Поруч лягає декодер E5Search `0004-e5search_decoder.xml` (з репозиторію E5Search, `deploy/manager/`). Він має
+   стояти **перед** `0005`: подія E5Search несе `metadata.source = "docscan"`, і без нього її забрав би `docscan-json`.
+   Правила E5Search — сегмент 19 (`101901–101904`, `local_rules.e5search.xml` там само); з подією DocScan вона
+   зводиться за `document.sha256` = `docfile.sha256`.
    **Правила.** Блок `deploy/manager/local_rules.docscan.xml` (група `docscan`) — у
    `/var/ossec/etc/rules/local_rules.xml`; база 102001 — `decoded_as docscan-json`. Поля доступні як є
    (`verdict`, `docfile.path`, `docscan.findings`…). Перевірка декодера: `wazuh-logtest` → `name: 'docscan-json'`.
